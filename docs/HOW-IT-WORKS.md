@@ -80,6 +80,7 @@ The interactive version is the **System Map** artifact; this file is the same fa
 - UPC labels (Barcode Labels page, PDF download). Scanning works by USB scanner, the phone camera, or typing, in POS, receiving, counts and the customer shop.
 - **Labels page:** a type switch (All · Resale · Made · Kits · Components, default Resale) or "Or just one item", label size (15 or 30 per letter page), copies of each, then Open to print or Download PDF. It's only reached from the sidebar (Stock → Barcode Labels).
 - **UPC-A:** 12 digits = 850010 (company prefix) + item number + check digit. Cola = 850010 00106 7.
+- **Scan → quantity → Confirm:** on POS, PO receiving, the customer shop (phone camera) and exchange items, every scan opens a small quantity window (`src/components/QtyPrompt.tsx`): the item, its price or what's still open, a quantity starting at 1 with − / +, and Confirm. Enter confirms, so a scanner user scans and presses Enter. Receiving won't take more than is still open on the line. While the window is open, more camera reads of the same label are ignored. Transfers & Counts and the receipt lookup on Returns only pick something, so they don't ask.
 - **If Wright asks** "what happens when you scan?": a USB scanner types the digits and Enter like a keyboard; the app looks up the item by barcode (or SKU) and adds it to whatever you're doing: a sale, a receipt, a count, a return.
 
 ## Buy
