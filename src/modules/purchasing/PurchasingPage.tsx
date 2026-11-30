@@ -10,7 +10,8 @@ import { useToast } from '../../lib/toast'
 import { DataTable, type Column } from '../../components/DataTable'
 import { printArea } from '../../components/Receipt'
 import { ScanInput } from '../../components/ScanInput'
-import { PoCalendar, type PoDraft, type Reorder } from './PoCalendar'
+import { PoCalendar, type PoDraft, type Suggestion } from './PoCalendar'
+import { makes, useMrpPlan } from '../mrp/useMrpPlan'
 import { Badge, Button, Card, Drawer, ErrorNote, Field, Input, Modal, PageHeader, Select, Spinner, cx, type Tone } from '../../components/ui'
 
 type PoLine = { id: number; item_id: number; qty_ordered: number; qty_received: number; unit_cost: number; items: { name: string; sku: string; uom: string; barcode: string } }
@@ -70,12 +71,32 @@ function usePurchaseOrders() {
   })
 }
 
-// Bought items' reorder status, from v_replenishment (the math lives on the Replenishment page).
-function useReorder() {
-  return useQuery({
+// Suggested PO lines from the two planning methods, split the textbook way:
+// resale items (independent demand) by the reorder point, ingredients and packaging (dependent demand) by MRP.
+type Reorder = { item_id: number; name: string; uom: string; supplier_id: number | null; supplier_name: string | null; eoq: number | null; order_by: string | null }
+function useSuggestions() {
+  const rop = useQuery({
     queryKey: ['stock', 'replenishment', 'purchasing'],
-    queryFn: () => must(supabase.from('v_replenishment').select('item_id, name, uom, kind, supplier_id, supplier_name, avg_cost, eoq, order_by, below_rop').neq('kind', 'made').order('name')) as Promise<Reorder[]>,
+    queryFn: () => must(supabase.from('v_replenishment').select('item_id, name, uom, supplier_id, supplier_name, eoq, order_by').eq('kind', 'resale')) as Promise<Reorder[]>,
   })
+  const mrp = useMrpPlan(6)
+  const t = today()
+  const out: Suggestion[] = []
+  for (const r of rop.data ?? []) {
+    if (r.supplier_id && r.order_by && Number(r.eoq) > 0) out.push({ item_id: r.item_id, name: r.name, uom: r.uom, supplier_id: r.supplier_id, supplier_name: r.supplier_name ?? '', qty: Number(r.eoq), day: r.order_by, source: 'ROP' })
+  }
+  for (const id of mrp.plan?.order ?? []) {
+    const rec = mrp.plan!.records.get(id)!
+    if (rec.item.kind !== 'component' || makes(rec.item) || !rec.item.supplierId) continue
+    for (const o of rec.orders) {
+      const day = o.pastDue ? t : o.orderBy
+      const same = out.find((x) => x.source === 'MRP' && x.item_id === id && x.day === day)
+      if (same) same.qty = Math.round((same.qty + o.qty) * 1000) / 1000
+      else out.push({ item_id: id, name: rec.item.name, uom: rec.item.uom, supplier_id: rec.item.supplierId, supplier_name: rec.item.supplierName ?? '', qty: o.qty, day, source: 'MRP' })
+    }
+  }
+  out.sort((a, b) => a.day.localeCompare(b.day) || a.name.localeCompare(b.name))
+  return { data: out, isLoading: rop.isLoading || mrp.isLoading, error: rop.error ?? mrp.error }
 }
 
 export function PurchasingPage() {
@@ -85,7 +106,7 @@ export function PurchasingPage() {
   const [view, setView] = useState<View>('calendar')
   const [day, setDay] = useState(today())
   const [draft, setDraft] = useState<PoDraft | null>(null)
-  const reorder = useReorder()
+  const suggestions = useSuggestions()
   const pos = usePurchaseOrders()
   const match = TABS.find((t) => t.key === tab)!.match
   const rows = (pos.data ?? []).filter((p) => match(p.status))
@@ -107,8 +128,8 @@ export function PurchasingPage() {
       <PageHeader title="Purchase orders"
         description="Every PO in one place: what to order, what's on the way, what arrived. Order sent → Received → Closed; expected date = date sent + the supplier's quoted lead time."
         actions={<Button variant="primary" onClick={() => setCreating(true)}><Plus className="size-4" />New purchase order</Button>} />
-      <ErrorNote error={pos.error ?? reorder.error} />
-      <Suggested reorder={reorder.data ?? []} onCreatePo={setDraft} />
+      <ErrorNote error={pos.error ?? suggestions.error} />
+      <Suggested suggestions={suggestions.data} onCreatePo={setDraft} />
       <div className="mb-3 flex items-end gap-1 border-b border-zinc-200">
         {view === 'list' && TABS.map((t) => (
           <button key={t.key} onClick={() => setTab(t.key)}
@@ -123,7 +144,7 @@ export function PurchasingPage() {
         </div>
       </div>
       {pos.isLoading ? <Spinner /> : view === 'calendar' ? (
-        <PoCalendar pos={pos.data ?? []} reorder={reorder.data ?? []} day={day} onDay={setDay} onOpenPo={setOpen} onCreatePo={setDraft} />
+        <PoCalendar pos={pos.data ?? []} suggestions={suggestions.data} day={day} onDay={setDay} onOpenPo={setOpen} onCreatePo={setDraft} />
       ) : (
         <DataTable rows={rows} columns={columns} rowKey={(p) => p.id} onRowClick={(p) => setOpen(p.id)} search dense searchPlaceholder="Search POs, suppliers…" />
       )}
@@ -134,25 +155,27 @@ export function PurchasingPage() {
   )
 }
 
-// Suggested POs: items whose on hand + on order is at or below the reorder point, one PO per supplier at the EOQ.
-function Suggested({ reorder, onCreatePo }: { reorder: Reorder[]; onCreatePo: (d: PoDraft) => void }) {
-  const due = reorder.filter((r) => r.below_rop && r.supplier_id && Number(r.eoq) > 0)
-  const bySupplier = new Map<number, Reorder[]>()
-  for (const r of due) bySupplier.set(r.supplier_id!, [...(bySupplier.get(r.supplier_id!) ?? []), r])
-  const next = reorder.filter((r) => !r.below_rop && r.order_by).sort((a, b) => a.order_by!.localeCompare(b.order_by!))[0]
+// Suggested POs due today: resale items at their reorder point (EOQ) and ingredients/packaging MRP says
+// to order now, one PO per supplier. Later ones are on the calendar.
+function Suggested({ suggestions, onCreatePo }: { suggestions: Suggestion[]; onCreatePo: (d: PoDraft) => void }) {
+  const t = today()
+  const due = suggestions.filter((r) => r.day <= t)
+  const bySupplier = new Map<number, Suggestion[]>()
+  for (const r of due) bySupplier.set(r.supplier_id, [...(bySupplier.get(r.supplier_id) ?? []), r])
+  const next = suggestions.find((r) => r.day > t)
   return (
     <Card className="mb-4" title="Suggested POs"
-      actions={<Link to="/replenishment" className="text-xs font-medium text-gold-800 hover:underline">Reorder point and EOQ math</Link>}>
+      actions={<span className="flex gap-3 text-xs font-medium"><Link to="/replenishment" className="text-gold-800 hover:underline">Reorder point math</Link><Link to="/mrp" className="text-gold-800 hover:underline">MRP</Link></span>}>
       {bySupplier.size === 0 ? (
-        <p className="text-sm text-zinc-600">Nothing is at its reorder point today.{next && ` Next: ${next.supplier_name} on ${date(next.order_by)} (see the calendar).`}</p>
+        <p className="text-sm text-zinc-600">Nothing to order today.{next && ` Next: ${next.supplier_name} on ${date(next.day)} (see the calendar).`}</p>
       ) : (
         <>
-          <p className="mb-3 text-xs text-zinc-600">On hand + on order is at or below the reorder point, so order the EOQ.</p>
+          <p className="mb-3 text-xs text-zinc-600">Resale items at their reorder point (order the EOQ) and ingredients or packaging MRP needs ordered now.</p>
           <ul className="grid gap-x-6 gap-y-3 text-sm md:grid-cols-2">
             {[...bySupplier].map(([sid, list]) => (
               <li key={sid} className="flex items-center justify-between gap-2">
-                <span className="min-w-0"><span className="font-medium">{list[0].supplier_name}</span><span className="block truncate text-xs text-zinc-600">{list.map((r) => `${qty(Number(r.eoq), r.uom)} ${r.name}`).join(', ')}</span></span>
-                <Button size="sm" className="shrink-0 whitespace-nowrap" onClick={() => onCreatePo({ supplierId: sid, lines: list.map((r) => ({ item_id: r.item_id, qty: Number(r.eoq) })) })}><ShoppingCart className="size-3.5" />Create PO</Button>
+                <span className="min-w-0"><span className="font-medium">{list[0].supplier_name}</span><span className="block truncate text-xs text-zinc-600">{list.map((r) => `${qty(r.qty, r.uom)} ${r.name} (${r.source === 'ROP' ? 'EOQ' : 'MRP'})`).join(', ')}</span></span>
+                <Button size="sm" className="shrink-0 whitespace-nowrap" onClick={() => onCreatePo({ supplierId: sid, lines: list.map((r) => ({ item_id: r.item_id, qty: r.qty })) })}><ShoppingCart className="size-3.5" />Create PO</Button>
               </li>
             ))}
           </ul>

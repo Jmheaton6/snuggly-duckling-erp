@@ -5,11 +5,11 @@ import { CalendarGrid, type CalendarEvent } from '../../components/CalendarGrid'
 import { Button, Card, cx } from '../../components/ui'
 import type { Po } from './PurchasingPage'
 
-// The buying calendar: the day each supplier's items reach their reorder point (order then, at the EOQ),
-// when each sent PO is due, which are late, and what arrived. Click a day for the details.
+// The buying calendar: the day to order from each supplier (resale items when they reach their reorder
+// point, ingredients and packaging when MRP says), when each sent PO is due, which are late, and what arrived.
 type Kind = 'order' | 'late' | 'arriving' | 'arrived'
 const KIND: Record<Kind, { word: string; icon: LucideIcon; tone: CalendarEvent['tone']; dot: string; meaning: string }> = {
-  order: { word: 'Order', icon: ShoppingCart, tone: 'gold', dot: 'bg-gold-300', meaning: 'items reach their reorder point (create the PO that day)' },
+  order: { word: 'Order', icon: ShoppingCart, tone: 'gold', dot: 'bg-gold-300', meaning: 'a suggested PO is due (reorder point or MRP)' },
   late: { word: 'Late', icon: AlertTriangle, tone: 'red', dot: 'bg-red-200', meaning: 'was due and hasn\'t arrived (shown on today)' },
   arriving: { word: 'Arriving', icon: Truck, tone: 'blue', dot: 'bg-blue-200', meaning: 'expected date = sent + quoted lead time' },
   arrived: { word: 'Arrived', icon: Check, tone: 'gray', dot: 'bg-zinc-300', meaning: 'received that day' },
@@ -17,30 +17,31 @@ const KIND: Record<Kind, { word: string; icon: LucideIcon; tone: CalendarEvent['
 const ORDER: Kind[] = ['order', 'late', 'arriving', 'arrived']
 const WEEKS = 5   // last week + the next four
 
-// One row of v_replenishment: what each bought item needs and the day it reaches its reorder point.
-export type Reorder = { item_id: number; name: string; uom: string; kind: string; supplier_id: number | null; supplier_name: string | null; avg_cost: number; eoq: number | null; order_by: string | null; below_rop: boolean }
+// A suggested PO line. Resale items come from the reorder point (qty = EOQ, day = order-by);
+// ingredients and packaging come from MRP (qty = planned order, day = its release date).
+export type Suggestion = { item_id: number; name: string; uom: string; supplier_id: number; supplier_name: string; qty: number; day: string; source: 'ROP' | 'MRP' }
 export type PoDraft = { supplierId: number; lines: { item_id: number; qty: number }[] }
-type Entry = { day: string; kind: Kind; key: string; who: string; po?: Po; items?: Reorder[] }
+type Entry = { day: string; kind: Kind; key: string; who: string; po?: Po; items?: Suggestion[] }
 
 const localDay = (ts: string) => new Date(ts).toLocaleDateString('en-CA', { timeZone: 'America/Denver' })
 const total = (p: Po) => p.po_lines.reduce((s, l) => s + Number(l.qty_ordered) * Number(l.unit_cost), 0)
 
-export function PoCalendar({ pos, reorder, day, onDay, onOpenPo, onCreatePo }: {
-  pos: Po[]; reorder: Reorder[]; day: string; onDay: (d: string) => void; onOpenPo: (id: number) => void; onCreatePo: (d: PoDraft) => void
+export function PoCalendar({ pos, suggestions, day, onDay, onOpenPo, onCreatePo }: {
+  pos: Po[]; suggestions: Suggestion[]; day: string; onDay: (d: string) => void; onOpenPo: (id: number) => void; onCreatePo: (d: PoDraft) => void
 }) {
   const t = today()
   const from = weekStart(addDays(t, -7))
   const end = addDays(from, WEEKS * 7)
 
-  // Order: one entry per supplier per day its items reach the reorder point (already there = today).
+  // Order: one entry per supplier per day a suggested PO is due (already due = today).
   // Arrivals: one per sent PO on its expected date (late ones move to today), one per day a PO was received.
   // Partly received POs already arrived (on time is judged by the first delivery), so they show as Arrived only.
   const entries: Entry[] = []
-  const toOrder = reorder.filter((r) => r.supplier_id && r.order_by && r.order_by < end)
-  for (const sid of new Set(toOrder.map((r) => r.supplier_id!))) {
+  const toOrder = suggestions.filter((r) => r.day < end)
+  for (const sid of new Set(toOrder.map((r) => r.supplier_id))) {
     const mine = toOrder.filter((r) => r.supplier_id === sid)
-    for (const d of new Set(mine.map((r) => r.order_by!))) {
-      entries.push({ day: d, kind: 'order', key: `o${sid}${d}`, who: mine[0].supplier_name!, items: mine.filter((r) => r.order_by === d) })
+    for (const d of new Set(mine.map((r) => r.day))) {
+      entries.push({ day: d, kind: 'order', key: `o${sid}${d}`, who: mine[0].supplier_name, items: mine.filter((r) => r.day === d) })
     }
   }
   for (const p of pos) {
@@ -85,9 +86,9 @@ function DayRow({ e, onOpenPo, onCreatePo }: { e: Entry; onOpenPo: (id: number) 
   const k = KIND[e.kind]
   let detail: ReactNode, action: ReactNode
   if (e.kind === 'order') {
-    const lines = e.items!.map((r) => ({ item_id: r.item_id, qty: Number(r.eoq ?? 0) }))
-    detail = `EOQ: ${e.items!.map((r) => `${qty(Number(r.eoq ?? 0), r.uom)} ${r.name}`).join(' · ')}`
-    action = <Button size="sm" className="shrink-0 whitespace-nowrap" onClick={() => onCreatePo({ supplierId: e.items![0].supplier_id!, lines })}><ShoppingCart className="size-3.5" />Create PO</Button>
+    const lines = e.items!.map((r) => ({ item_id: r.item_id, qty: r.qty }))
+    detail = e.items!.map((r) => `${qty(r.qty, r.uom)} ${r.name} (${r.source === 'ROP' ? 'EOQ' : 'MRP'})`).join(' · ')
+    action = <Button size="sm" className="shrink-0 whitespace-nowrap" onClick={() => onCreatePo({ supplierId: e.items![0].supplier_id, lines })}><ShoppingCart className="size-3.5" />Create PO</Button>
   } else {
     const p = e.po!
     detail = `${docNo('purchase_order', p.id)} · ${p.po_lines.length} ${p.po_lines.length === 1 ? 'item' : 'items'} · ${money(total(p))}${e.kind === 'late' ? ` · was due ${date(p.expected_date)}` : ''}`

@@ -1,12 +1,13 @@
-import { useMemo, useState, type ReactNode } from 'react'
-import { useQuery, useQueryClient } from '@tanstack/react-query'
+import { useState, type ReactNode } from 'react'
+import { useQueryClient } from '@tanstack/react-query'
 import { ArrowRight, Pencil, Send } from 'lucide-react'
 import { must, rpc, supabase } from '../../lib/supabase'
-import { useBoms, useItems, useLocations, useSuppliers } from '../../lib/queries'
-import { date, docNo, qty, today } from '../../lib/format'
+import { useItems, useLocations, useSuppliers } from '../../lib/queries'
+import { date, docNo, qty } from '../../lib/format'
 import { useToast } from '../../lib/toast'
 import { Badge, Button, Card, ErrorNote, Field, Input, Kpi, MathNote, Modal, PageHeader, Select, Spinner } from '../../components/ui'
-import { lotSize, runMrp, type Bucket, type MrpItem, type MrpRecord, type Peg, type PlannedOrder } from './engine'
+import { lotSize, type Bucket, type MrpItem, type MrpRecord, type Peg, type PlannedOrder } from './engine'
+import { makes, useMrpPlan, type Plan } from './useMrpPlan'
 
 type Row = 'gross' | 'scheduled' | 'projected' | 'net' | 'receipts' | 'releases'
 const ROWS: [Row, string][] = [
@@ -14,92 +15,17 @@ const ROWS: [Row, string][] = [
   ['net', 'Net requirements'], ['receipts', 'Planned order receipts'], ['releases', 'Planned order releases'],
 ]
 const short = (d: string) => new Date(d + 'T12:00:00Z').toLocaleDateString('en-US', { timeZone: 'UTC', month: 'short', day: 'numeric' })
-const makes = (i: Pick<MrpItem, 'kind'>) => i.kind === 'made' || i.kind === 'kit'
 const ltText = (i: MrpItem) => `${i.leadDays} day${i.leadDays === 1 ? '' : 's'} (${i.leadSource === 'production' ? 'production' : i.leadSource === 'item' ? 'item override' : 'supplier quote'})`
 const qText = (i: MrpItem) => (i.lotRule === 'FOQ' ? `FOQ ${qty(i.lotQty, i.uom)}` : 'L4L')
 
-// Everything MRP reads: open sales orders (demand), open POs and work orders (scheduled
-// receipts), on-hand, BOMs, lead times and lot sizes. Realtime refreshes it on any change.
-function useMrpInputs() {
-  const items = useItems()
-  const boms = useBoms()
-  const lots = useQuery({
-    queryKey: ['items', 'lots'],
-    queryFn: () => must(supabase.from('items').select('id, lot_rule, lot_qty')) as Promise<{ id: number; lot_rule: 'L4L' | 'FOQ'; lot_qty: number | null }[]>,
-  })
-  const sos = useQuery({
-    queryKey: ['sales_orders', 'mrp'],
-    queryFn: () => must(supabase.from('sales_order_lines')
-      .select('item_id, qty, sales_orders!inner(id, status, requested_date, customers(name))')
-      .eq('sales_orders.status', 'placed')) as unknown as Promise<{ item_id: number; qty: number; sales_orders: { id: number; requested_date: string; customers: { name: string } | null } }[]>,
-  })
-  const pos = useQuery({
-    queryKey: ['purchase_orders', 'mrp'],
-    queryFn: () => must(supabase.from('po_lines')
-      .select('item_id, qty_ordered, qty_received, purchase_orders!inner(id, status, expected_date, suppliers(name))')
-      .in('purchase_orders.status', ['sent', 'partial'])) as unknown as Promise<{ item_id: number; qty_ordered: number; qty_received: number; purchase_orders: { id: number; expected_date: string | null; suppliers: { name: string } | null } }[]>,
-  })
-  const wos = useQuery({
-    queryKey: ['production_orders', 'mrp'],
-    queryFn: () => must(supabase.from('production_orders').select('id, item_id, qty_planned, qty_started, status, due_date')
-      .in('status', ['planned', 'in_progress'])) as Promise<{ id: number; item_id: number; qty_planned: number; qty_started: number | null; status: string; due_date: string | null }[]>,
-  })
-  const all = [items, boms, lots, sos, pos, wos]
-  return { items, boms, lots, sos, pos, wos, isLoading: all.some((q) => q.isLoading), error: all.find((q) => q.error)?.error }
-}
-
 export function MrpPage() {
-  const inputs = useMrpInputs()
   const [weeks, setWeeks] = useState(6)
+  const { plan, isLoading, error } = useMrpPlan(weeks)
   const [selected, setSelected] = useState<number | null>(null)
-  const now = today()
 
-  const plan = useMemo(() => {
-    const { items, boms, lots, sos, pos, wos } = inputs
-    if (!items.data || !boms.data || !lots.data || !sos.data || !pos.data || !wos.data) return null
-    const lot = new Map(lots.data.map((l) => [l.id, l]))
-    const mrpItems: MrpItem[] = items.data.filter((i) => i.active).map((i) => ({
-      id: i.id, sku: i.sku, name: i.name, kind: i.kind, uom: i.uom, onHand: Number(i.on_hand),
-      leadDays: Number(i.effective_lead_time ?? 0),
-      leadSource: makes(i) ? 'production' : i.lead_time_days != null ? 'item' : 'supplier',
-      lotRule: lot.get(i.id)?.lot_rule ?? 'L4L', lotQty: lot.get(i.id)?.lot_qty != null ? Number(lot.get(i.id)!.lot_qty) : null,
-      supplierId: i.supplier_id, supplierName: i.supplier_name,
-    }))
-    const byId = new Map(mrpItems.map((i) => [i.id, i]))
-    const bomList = boms.data.map((b) => ({ ...b, qty_per: Number(b.qty_per) }))
 
-    const demand: Peg[] = sos.data.map((l) => ({
-      itemId: l.item_id, qty: Number(l.qty), date: l.sales_orders.requested_date,
-      label: `${docNo('sales_order', l.sales_orders.id)} · ${l.sales_orders.customers?.name ?? 'Customer'}`,
-      detail: `pickup ${date(l.sales_orders.requested_date)}`, late: l.sales_orders.requested_date < now,
-    }))
-    const receipts: Peg[] = []
-    for (const l of pos.data) {
-      const open = Number(l.qty_ordered) - Number(l.qty_received)
-      const d = l.purchase_orders.expected_date ?? now
-      if (open > 0) receipts.push({
-        itemId: l.item_id, qty: open, date: d, late: d < now,
-        label: `${docNo('purchase_order', l.purchase_orders.id)} · ${l.purchase_orders.suppliers?.name ?? 'Supplier'}`,
-        detail: d < now ? `late, was due ${date(d)}` : `expected ${date(d)}`,
-      })
-    }
-    for (const w of wos.data) {
-      const item = byId.get(w.item_id)
-      const due = w.due_date ?? now
-      const q = Number(w.qty_started ?? w.qty_planned)
-      receipts.push({ itemId: w.item_id, qty: q, date: due, late: due < now, label: `${docNo('production', w.id)} · work order (${w.status === 'planned' ? 'planned' : 'in progress'})`, detail: `due ${date(due)}` })
-      // A planned work order hasn't issued its materials yet, so they are still required.
-      if (w.status === 'planned' && item) for (const b of bomList.filter((b) => b.parent_id === w.item_id)) {
-        const start = due < now ? now : due
-        demand.push({ itemId: b.component_id, qty: Math.round(q * b.qty_per * 1000) / 1000, date: start,
-          label: `${docNo('production', w.id)} · ${qty(q)} × ${item.name}`, detail: `${b.qty_per} per unit · materials not issued yet` })
-      }
-    }
-    return { ...runMrp({ items: mrpItems, boms: bomList, demand, receipts, today: now, weeks }), byId, bomList, soCount: new Set(sos.data.map((l) => l.sales_orders.id)).size }
-  }, [inputs, weeks, now])
-
-  if (inputs.isLoading) return <Spinner />
-  if (inputs.error || !plan) return <ErrorNote error={inputs.error} />
+  if (isLoading) return <Spinner />
+  if (error || !plan) return <ErrorNote error={error} />
 
   const orders = plan.order.flatMap((id) => plan.records.get(id)!.orders).sort((a, b) => a.orderBy.localeCompare(b.orderBy) || plan.level.get(a.itemId)! - plan.level.get(b.itemId)!)
   const pastDue = orders.filter((o) => o.pastDue).length
@@ -135,7 +61,6 @@ export function MrpPage() {
   )
 }
 
-type Plan = ReturnType<typeof runMrp> & { byId: Map<number, MrpItem>; bomList: { parent_id: number; component_id: number; qty_per: number }[] }
 
 function PlannedOrders({ orders, plan, onOpen }: { orders: PlannedOrder[]; plan: Plan; onOpen: (id: number) => void }) {
   const qc = useQueryClient()

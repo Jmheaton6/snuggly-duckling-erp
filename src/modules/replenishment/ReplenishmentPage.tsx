@@ -24,9 +24,12 @@ export function ReplenishmentPage() {
   const [picked, setPicked] = useState<number | null>(null)
   if (q.isLoading) return <Spinner />
   const all = (q.data ?? []).map((r) => Object.fromEntries(Object.entries(r).map(([k, v]) => [k, typeof v === 'string' && /^-?\d+(\.\d+)?$/.test(v) ? Number(v) : v])) as Rep)
-  const suggest = (r: Rep) => (mode === 'rop' ? (r.below_rop ? r.eoq ?? 0 : 0) : r.periodic_qty)
+  // Ingredients and packaging are dependent demand: MRP plans them, so the reorder point doesn't suggest them.
+  const byMrp = (r: Rep) => r.kind === 'component'
+  const suggest = (r: Rep) => (byMrp(r) ? 0 : mode === 'rop' ? (r.below_rop ? r.eoq ?? 0 : 0) : r.periodic_qty)
   const soon = addDays(today(), 7)
   const inFilter = (r: Rep) => filter === 'all' ? true
+    : byMrp(r) ? false
     : mode === 'periodic' ? r.periodic_qty > 0
     : filter === 'now' ? r.below_rop : r.below_rop || (r.order_by != null && r.order_by <= soon)
   const rows = all.filter(inFilter)
@@ -46,7 +49,7 @@ export function ReplenishmentPage() {
       { key: 'order_up_to', header: 'Order-up-to level', align: 'right', render: (r: Rep) => qty(r.order_up_to, r.uom) },
     ] as Column<Rep>[]),
     { key: 'suggest', header: 'Suggested order', align: 'right', value: (r) => suggest(r),
-      render: (r) => suggest(r) > 0 ? <span className="font-semibold">{qty(suggest(r), r.uom)}<span className="block text-xs font-normal text-zinc-600">{money(suggest(r) * r.avg_cost)}</span></span> : <span className="text-zinc-500">—</span> },
+      render: (r) => byMrp(r) ? <span className="text-xs text-zinc-600">Planned by MRP</span> : suggest(r) > 0 ? <span className="font-semibold">{qty(suggest(r), r.uom)}<span className="block text-xs font-normal text-zinc-600">{money(suggest(r) * r.avg_cost)}</span></span> : <span className="text-zinc-500">—</span> },
   ]
 
   return (
@@ -62,8 +65,8 @@ export function ReplenishmentPage() {
           ))}
         </div>
         <div role="group" aria-label="Show" className="inline-flex max-w-full overflow-x-auto rounded-md bg-zinc-100 p-0.5 text-sm">
-          {([['now', mode === 'rop' ? `Order now (${all.filter((r) => r.below_rop).length})` : `Needs an order (${all.filter((r) => r.periodic_qty > 0).length})`],
-            ...(mode === 'rop' ? [['week', `Order within 7 days (${all.filter((r) => r.below_rop || (r.order_by != null && r.order_by <= soon)).length})`]] : []),
+          {([['now', mode === 'rop' ? `Order now (${all.filter((r) => !byMrp(r) && r.below_rop).length})` : `Needs an order (${all.filter((r) => !byMrp(r) && r.periodic_qty > 0).length})`],
+            ...(mode === 'rop' ? [['week', `Order within 7 days (${all.filter((r) => !byMrp(r) && (r.below_rop || (r.order_by != null && r.order_by <= soon))).length})`]] : []),
             ['all', `All items (${all.length})`]] as [Filter, string][]).map(([f, label]) => (
             <button key={f} onClick={() => setFilter(f)} aria-pressed={filter === f} className={cx('whitespace-nowrap rounded px-3 py-1.5', segment(filter === f))}>{label}</button>
           ))}
@@ -98,6 +101,7 @@ export function ReplenishmentPage() {
       <p className="mb-4 text-sm text-zinc-700">
         This page shows the math; nothing is ordered here. Place orders on <Link to="/purchasing" className="font-medium text-gold-800 hover:underline">Purchase Orders</Link> (suggested POs and the order calendar)
         {' '}and <Link to="/production" className="font-medium text-gold-800 hover:underline">Production</Link> (suggested work orders for what we make).
+        {' '}Ingredients and packaging are planned by <Link to="/mrp" className="font-medium text-gold-800 hover:underline">MRP</Link> (dependent demand), so they show the math here but no suggestion.
       </p>
       <DataTable rows={rows} columns={columns} rowKey={(r) => r.item_id} onRowClick={(r) => setPicked(r.item_id)} dense noun="items"
         empty={mode === 'rop' ? 'Nothing is at or below its reorder point. Try "Order within 7 days" or "All items".' : 'Every item is at or above its order-up-to level.'} />
