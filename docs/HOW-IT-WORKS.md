@@ -95,10 +95,11 @@ The interactive version is the **System Map** artifact; this file is the same fa
 - **Scan to receive:** each scan of a label adds 1 to that line. A label that isn't on the PO is refused.
 - **If Wright asks** "what happens if they short-ship?": the PO stays Partly received. Close short, and the fill rate shows it.
 - **PO central (one place to see and place POs):** the Purchase Orders page has three parts.
-  - **Suggested POs:** bought items whose on hand + on order is at or below the reorder point, grouped by supplier, each at its EOQ. **Create PO** opens a new PO with the supplier and lines filled in; review it and Send.
+  - **Suggested POs:** split the textbook way. **Resale items** (independent demand) come from the reorder point: at or below it → order the EOQ. **Ingredients and packaging** (dependent demand) come from MRP's planned buys (`useMrpPlan`, the same plan the MRP page shows), released on their order-by date (past due → today). Lines are tagged EOQ or MRP and grouped by supplier. **Create PO** opens a new PO with the supplier and lines filled in; review it and Send.
   - **Calendar** (List | Calendar, `src/modules/purchasing/PoCalendar.tsx`, reusing `CalendarGrid`; last week plus the next four): **Order** (gold) = the day a supplier's items reach their reorder point, with a Create PO button for that day's EOQs. **Arriving** (blue) = a sent PO's expected date. **Late** (red) = a sent PO past its expected date, shown on today. **Arrived** (gray) = a receipt. Partly received POs show only as Arrived, because on time is judged by the first delivery.
   - **The PO list** with its status tabs.
-- **Not here:** the formulas (Replenishment) and work orders for what we make (Production → Suggested work orders). MRP still releases its own planned orders, because that is part of MRP.
+- **Not here:** the formulas (Replenishment) and work orders for what we make (Production → Suggested work orders). MRP can still release its own planned orders, because that is part of MRP; a released PO then shows on PO central as Arriving.
+- **If Wright asks** "why two planning methods?": the reorder point suits independent demand (customers buy cola at a steady rate, so keep safety stock). MRP suits dependent demand (kernels are needed only when we plan to make popcorn, so calculate exact quantities and dates). Each item uses one, so nothing is suggested twice.
 - **If Wright asks** "why is that PO late?": expected = sent + quoted lead time (Nov 19 + 7 = Nov 26), and nothing has been received yet. When it is received, the first receipt date counts against the supplier's on-time % on the scorecard.
 
 ### Supplier scorecard (Suppliers page)
@@ -132,6 +133,8 @@ The interactive version is the **System Map** artifact; this file is the same fa
   - **Start:** issues each component (qty started × qty per unit) out of that location. Dr Work in Process / Cr Inventory.
   - **Complete:** good units go on the shelf at material ÷ units started. The scrapped units' cost goes to Production Scrap. Dr Inventory + Dr Production Scrap / Cr Work in Process.
   - **MRP:** a planned work order is a scheduled receipt for the item, and its components are gross requirements.
+- **Short components ("To start" column):** a planned work order lists each component's need vs on hand at its location. For each short one: an open work order that makes enough → **Being made: WO-…** (finish that first); stock at another location → **Move N from …** (`transfer_stock`, note "For WO-…"); something we make → **Make N** (`create_production_order`); something we buy → **Suggested on Purchase Orders** (MRP already counts this work order's materials). Start itself refuses to take stock below zero.
+- **If Wright asks** "why was MRP's work order short?": MRP nets stock at every location (the textbook record is single-site), but a work order issues only from its own location, and a released box needs popcorn another work order hasn't finished yet. The To start column shows exactly which fix applies.
 - **Suggested work orders:** made items whose on hand + on order is at or below the reorder point, at the EOQ, with **Create work order** (due = today + production lead time). Same rule as Suggested POs; the math is on Replenishment.
 - **Rules:** good + scrapped must equal units started (reworked units are inside good). Scrap or rework needs a quality reason code. Staff enter the actual start and finish times: up to 7 days back, never in the future, finish after start.
 - **Report** (Production → Production report, by finish date):
