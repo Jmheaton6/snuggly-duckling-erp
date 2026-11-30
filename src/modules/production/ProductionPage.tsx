@@ -6,6 +6,7 @@ import { must, rpc, supabase } from '../../lib/supabase'
 import { useBoms, useItems, useLocations } from '../../lib/queries'
 import { addDays, date, dateTime, docNo, money, pct, qty, today } from '../../lib/format'
 import { useToast } from '../../lib/toast'
+import type { ItemOverview } from '../../lib/types'
 import { DataTable, type Column } from '../../components/DataTable'
 import { Badge, Button, Card, Drawer, ErrorNote, Field, Input, Kpi, MathNote, Modal, PageHeader, Select, Spinner, cx, type Tone } from '../../components/ui'
 
@@ -89,13 +90,13 @@ export function ProductionPage() {
           <DataTable rows={rows} columns={columns} rowKey={(w) => w.id} onRowClick={(w) => setOpen(w.id)} search dense searchPlaceholder="Search work orders, items…" />
         </>
       )}
-      {open != null && <WoDrawer wo={wos.data?.find((w) => w.id === open)} onClose={() => setOpen(null)} />}
+      {open != null && <WoDrawer wo={wos.data?.find((w) => w.id === open)} all={wos.data ?? []} onOpen={setOpen} onClose={() => setOpen(null)} />}
       <NewWoModal open={creating} onClose={() => setCreating(false)} onCreated={(id) => { setCreating(false); setView('orders'); setTab('planned'); setOpen(id) }} />
     </>
   )
 }
 
-function WoDrawer({ wo, onClose }: { wo: Wo | undefined; onClose: () => void }) {
+function WoDrawer({ wo, all, onOpen, onClose }: { wo: Wo | undefined; all: Wo[]; onOpen: (id: number) => void; onClose: () => void }) {
   const qc = useQueryClient()
   const toast = useToast()
   const { data: boms } = useBoms()
@@ -136,8 +137,9 @@ function WoDrawer({ wo, onClose }: { wo: Wo | undefined; onClose: () => void }) 
       <p className="mb-1.5 text-xs font-semibold uppercase tracking-wide text-zinc-600">Bill of materials × {qty(units)} {wo.status === 'planned' ? 'planned' : 'started'}</p>
       <table className="w-full text-sm">
         <thead><tr className="border-b border-zinc-200 text-left text-xs text-zinc-600">
-          <th className="py-1.5">Component</th><th className="text-right">Per unit</th><th className="text-right">{wo.status === 'planned' ? 'Needed' : 'Issued'}</th>
-          {wo.status === 'planned' && <th className="text-right">On hand at {wo.locations.name}</th>}
+          <th className="py-1.5">Component</th><th className="pl-3 text-right">Per unit</th><th className="pl-3 text-right">{wo.status === 'planned' ? 'Needed' : 'Issued'}</th>
+          {wo.status === 'planned' && <th className="pl-3 text-right">On hand at {wo.locations.name}</th>}
+          {short && <th className="pl-3 text-right">To start</th>}
         </tr></thead>
         <tbody className="divide-y divide-zinc-100">
           {lines.map((l) => (
@@ -146,6 +148,7 @@ function WoDrawer({ wo, onClose }: { wo: Wo | undefined; onClose: () => void }) 
               <td className="num text-right">{qty(n(l.qty_per), l.comp?.uom)}</td>
               <td className="num text-right">{qty(Math.round(l.need * 1000) / 1000, l.comp?.uom)}</td>
               {wo.status === 'planned' && <td className={cx('num text-right', l.need > l.have && 'font-semibold text-red-700')}>{qty(l.have, l.comp?.uom)}</td>}
+              {short && <td className="py-1.5 pl-3 text-right">{l.comp && l.need > l.have && <FixShort wo={wo} comp={l.comp} missing={Math.round((l.need - l.have) * 1000) / 1000} all={all} onOpen={onOpen} />}</td>}
             </tr>
           ))}
         </tbody>
@@ -175,7 +178,7 @@ function WoDrawer({ wo, onClose }: { wo: Wo | undefined; onClose: () => void }) 
 
       <div className="mt-5 space-y-3">
         <ErrorNote error={error} />
-        {short && <p className="text-sm text-red-700">Not enough components at {wo.locations.name} to start all {qty(units)}. Start fewer, or move stock there first.</p>}
+        {short && <p className="text-sm text-red-700">Not enough components at {wo.locations.name} to start all {qty(units)}. Use the To start column: move stock in, make it first, or order it on Purchase Orders.</p>}
         <div className="flex flex-wrap gap-2">
           {wo.status === 'planned' && <>
             <Button variant="primary" onClick={() => setStarting(true)}><Play className="size-4" />Start (issue components)</Button>
@@ -188,6 +191,42 @@ function WoDrawer({ wo, onClose }: { wo: Wo | undefined; onClose: () => void }) 
       {completing && <CompleteModal wo={wo} reasons={reasons.data ?? []} onClose={() => setCompleting(false)} />}
     </Drawer>
   )
+}
+
+// One fix per short component, in this order: an open work order that makes enough of it (finish
+// that first); stock at another location (move it in); something we make (create a work order);
+// something we buy (MRP counts this work order's materials, so it is suggested on Purchase Orders).
+function FixShort({ wo, comp, missing, all, onOpen }: { wo: Wo; comp: ItemOverview; missing: number; all: Wo[]; onOpen: (id: number) => void }) {
+  const qc = useQueryClient()
+  const toast = useToast()
+  const { data: locations } = useLocations()
+  const [busy, setBusy] = useState(false)
+  const from = (locations ?? []).filter((l) => l.kind !== 'hold' && l.id !== wo.location_id && (comp.by_location[l.code] ?? 0) > 0)
+    .sort((a, b) => (comp.by_location[b.code] ?? 0) - (comp.by_location[a.code] ?? 0))[0]
+  const making = all.find((w) => w.item_id === comp.id && (w.status === 'planned' || w.status === 'in_progress'))
+  const short = (name: string) => name.replace(' Store', '').replace(' & Kitchen', '')
+
+  async function run(fn: string, args: Record<string, unknown>, done: string) {
+    setBusy(true)
+    try { await rpc(fn, args); await qc.invalidateQueries(); toast(done) } catch (e) { toast(e instanceof Error ? e.message : 'Could not do that', 'error') } finally { setBusy(false) }
+  }
+
+  if (making && n(making.qty_started ?? making.qty_planned) >= missing) {
+    return <button className="whitespace-nowrap text-xs font-medium text-gold-800 hover:underline" onClick={() => onOpen(making.id)}>Being made: {docNo('production', making.id)}</button>
+  }
+  if (from) {
+    const n = Math.min(missing, comp.by_location[from.code] ?? 0)
+    return <Button size="sm" className="whitespace-nowrap" busy={busy} onClick={() => run('transfer_stock',
+      { p_item_id: comp.id, p_from_location_id: from.id, p_to_location_id: wo.location_id, p_qty: n, p_note: `For ${docNo('production', wo.id)}` },
+      `Moved ${qty(n, comp.uom)} ${comp.name} from ${from.name} to ${wo.locations.name}`)}>Move {qty(n)} from {short(from.name)}</Button>
+  }
+  if (comp.kind === 'made' || comp.kind === 'kit') {
+    if (making) return <button className="whitespace-nowrap text-xs font-medium text-gold-800 hover:underline" onClick={() => onOpen(making.id)}>Being made: {docNo('production', making.id)}</button>
+    return <Button size="sm" className="whitespace-nowrap" busy={busy} onClick={() => run('create_production_order',
+      { p_item_id: comp.id, p_qty: Math.ceil(missing), p_location_id: wo.location_id, p_due_date: wo.due_date ?? today(), p_note: `Materials for ${docNo('production', wo.id)}` },
+      `Work order created: make ${qty(Math.ceil(missing))} ${comp.name}`)}>Make {qty(Math.ceil(missing))}</Button>
+  }
+  return <Link to="/purchasing" className="whitespace-nowrap text-xs font-medium text-gold-800 hover:underline">Suggested on Purchase Orders</Link>
 }
 
 function StartModal({ wo, onClose }: { wo: Wo; onClose: () => void }) {
