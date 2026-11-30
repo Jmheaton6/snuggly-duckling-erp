@@ -78,6 +78,7 @@ export type InventoryTxn = {
   item_id: number
   location_id: number
   qty: number
+  qty_after: number | null   // on hand at that location after this movement
   unit_cost: number
   txn_type: string
   ref_type: string | null

@@ -83,14 +83,15 @@ export function ItemDrawer({ itemId, onClose }: { itemId: number | null; onClose
       <h3 className="mt-6 mb-2 text-xs font-semibold uppercase tracking-wide text-zinc-600">Recent movements (inventory ledger)</h3>
       <ErrorNote error={history.error} />
       <table className="w-full text-sm">
-        <thead><tr className="text-left text-xs text-zinc-600"><th className="py-1">When</th><th>What</th><th>Where</th><th className="text-right">Qty</th><th className="text-right">Unit cost</th></tr></thead>
+        <thead><tr className="text-left text-xs text-zinc-600"><th className="py-1">When</th><th>What</th><th>Where</th><th className="text-right">Qty</th><th className="text-right" title="On hand at that location after this movement">Balance</th><th className="text-right">Unit cost</th></tr></thead>
         <tbody className="divide-y divide-zinc-100">
           {(history.data ?? []).map((t) => (
             <tr key={t.id}>
               <td className="py-1.5 whitespace-nowrap text-zinc-700">{dateTime(t.ts)}</td>
               <td>{TXN_LABEL[t.txn_type] ?? t.txn_type}{t.reason_code && <span className="text-zinc-600"> · {t.reason_code}</span>}</td>
-              <td className="text-zinc-700">{loc(t.location_id)?.code}</td>
+              <td className="text-zinc-700">{loc(t.location_id)?.name.replace(' Store', '').replace(' & Kitchen', '')}</td>
               <td className={`num text-right ${t.qty < 0 ? 'text-red-700' : 'text-green-700'}`}>{t.qty > 0 ? '+' : ''}{qty(t.qty)}</td>
+              <td className="num text-right">{t.qty_after == null ? <span className="text-zinc-500">—</span> : qty(Number(t.qty_after))}</td>
               <td className="num text-right text-zinc-700">{money(t.unit_cost)}</td>
             </tr>
           ))}

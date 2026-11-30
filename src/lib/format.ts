@@ -33,6 +33,14 @@ export const docNo = (kind: keyof typeof DOC_PREFIX, id: number) => `${DOC_PREFI
 export const KIND_LABEL: Record<string, string> = {
   resale: 'Resale', component: 'Component', made: 'Made in-house', kit: 'Kit (box)',
 }
+// The item-type switch and the badge next to an item's name (resale, the common case, gets none). Items and Inventory share them.
+export const KIND_TABS: { key: '' | 'resale' | 'made' | 'kit' | 'component'; label: string }[] = [
+  { key: '', label: 'All' }, { key: 'resale', label: 'Resale' }, { key: 'made', label: 'Made' },
+  { key: 'kit', label: 'Kits' }, { key: 'component', label: 'Components' },
+]
+export const KIND_BADGE: Record<string, { label: string; tone: 'gray' | 'yellow' | 'purple' } | undefined> = {
+  component: { label: 'Component', tone: 'gray' }, made: { label: 'Made', tone: 'yellow' }, kit: { label: 'Kit', tone: 'purple' },
+}
 
 export const TXN_LABEL: Record<string, string> = {
   po_receipt: 'PO receipt', sale: 'Sale', sale_kit: 'Used in kit sale', return: 'Customer return',

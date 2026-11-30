@@ -4,21 +4,13 @@ import { Plus } from 'lucide-react'
 import { must, supabase } from '../../lib/supabase'
 import { useAuth } from '../../lib/auth'
 import { useItems, useSuppliers } from '../../lib/queries'
-import { KIND_LABEL, money, pct } from '../../lib/format'
+import { KIND_BADGE, KIND_LABEL, KIND_TABS as TABS, money, pct } from '../../lib/format'
 import { useToast } from '../../lib/toast'
 import type { ItemKind, ItemOverview } from '../../lib/types'
 import { DataTable, type Column } from '../../components/DataTable'
 import { Badge, Button, ErrorNote, Field, Input, Modal, PageHeader, Select, Spinner, cx } from '../../components/ui'
 import { ItemDrawer } from './ItemDrawer'
 
-const TABS: { key: '' | ItemKind; label: string }[] = [
-  { key: '', label: 'All' }, { key: 'resale', label: 'Resale' }, { key: 'made', label: 'Made' },
-  { key: 'kit', label: 'Kits' }, { key: 'component', label: 'Components' },
-]
-// Badge next to the name; resale items (the common case) get none.
-const KIND_BADGE: Partial<Record<ItemKind, { label: string; tone: 'gray' | 'yellow' | 'purple' }>> = {
-  component: { label: 'Component', tone: 'gray' }, made: { label: 'Made', tone: 'yellow' }, kit: { label: 'Kit', tone: 'purple' },
-}
 const none = <span className="text-zinc-500">–</span>
 
 export function ItemsPage() {
