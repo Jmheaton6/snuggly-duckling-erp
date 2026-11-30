@@ -121,6 +121,7 @@ The interactive version is the **System Map** artifact; this file is the same fa
   - **ROP** = d̄ × L + z × σ × √L
   - **EOQ** = √(2DS ÷ H), with D = d̄ × 365 and H = holding rate × average cost
   - **Periodic review:** order up to d̄(R + L) + zσ√(R + L), minus on hand + on order
+  - **Inventory position** = on hand + on order − committed to open sales orders (migration 0021, the textbook version)
   - **Order-by:** today if at or below ROP, else the first day usage brings it to or below ROP: today + ⌈(on hand + on order − ROP) ÷ d̄⌉ (rounded up, migration 0015, so "today" always means "at the reorder point now")
 - **Affects:** nothing is ordered on this page. Its numbers drive Suggested POs and the order calendar on Purchase Orders, and Suggested work orders on Production. Settings changes (S, H, z, R) recalculate all of them immediately.
 - **If Wright asks** "why is the cola EOQ so big?": it's cheap to hold ($0.43 × 25%), so bigger, less frequent orders cost less overall.
@@ -154,7 +155,10 @@ The interactive version is the **System Map** artifact; this file is the same fa
 
 ### MRP
 - **Lives:** MRP page; `src/modules/mrp/engine.ts` uses the Chapter 10 record formulas (`npm run test:mrp` checks it against the slide problems).
-- **Does:** open sales orders → gross requirements by week → net against on hand and scheduled receipts → lot size (L4L or FOQ) → release offset by lead time → each parent's releases become its components' gross requirements, level by level.
+- **Does:** master schedule → gross requirements by week → net against on hand and scheduled receipts → lot size (L4L or FOQ; L4L rounds up to whole units unless sold by weight) → release offset by lead time → each parent's releases become its components' gross requirements, level by level.
+- **Master production schedule (MPS, Nov 30):** for each item we make or pack (3 made items, 3 gift boxes), the record starts with **Forecast (MPS)** = units sold per open day (last 180 days, direct sales only, `v_mps_rate`) × open days that week (Sundays closed; week 1 from today), and **Customer orders** (open sales orders due that week). Gross requirements = the **greater** of the two + whatever parents need (dependent demand). `npm run test:mrp` checks the rule.
+- **Who plans what:** resale items → the reorder point (Suggested POs). Everything we make or pack, and the ingredients and packaging that go into them → MRP (Suggested work orders on Production = MRP's planned make orders due today; Suggested POs for ingredients and packaging = MRP's planned buys).
+- **If Wright asks** "where does MRP get its demand?": from the master schedule. For each item we make or pack, each week it takes the forecast (average units sold per open day × open days) or the customer orders due that week, whichever is greater, so orders already inside the forecast aren't counted twice. Components get their demand from their parents' planned releases.
 - **Affects:** "Release" turns a planned order into a sent PO or a planned work order, which then shows as a scheduled receipt. Edit LT / Q changes the item, and the plan recalculates.
 
 ## Money and reports
