@@ -70,6 +70,9 @@ The interactive version is the **System Map** artifact; this file is the same fa
 - **Lives:** Inventory, and Transfers & Counts → `transfer_stock`, `adjust_stock`.
 - **Affects:** a transfer moves stock at average cost with no journal entry (the company owns the same goods). A count posts the difference to Inventory Shrink with a reason code.
 - **If Wright asks** "why no journal entry on a transfer?": total inventory value doesn't change.
+- **Inventory grid:** item × location (Main Street, Riverside, Warehouse, Hold), then on hand, on order (sent POs), on open orders (promised on sales orders), backordered (open-order units stock can't cover, with the estimated available date under it), average cost and value. SKU sits under the name, made/kit/component items get a badge, and a type switch filters like on Items. Search still finds SKU and barcode.
+- **Ledger window** (click an item, on Inventory or Items): the last 25 movements with location, qty (+/−), **Balance** = on hand at that location after the movement (`inventory_txns.qty_after`, set by a trigger), and unit cost. On hand in the grid is just these rows added up: perpetual inventory.
+- **If Wright asks** "where does on hand come from?": nobody types it. Every sale, receipt, transfer, count and production run writes one ledger row per item and location, and on hand is the sum. The Balance column shows the running total.
 
 ### Barcodes
 - UPC labels (Barcode Labels page, PDF download). Scanning works by USB scanner, the phone camera, or typing, in POS, receiving, counts and the customer shop.
