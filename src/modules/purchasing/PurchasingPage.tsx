@@ -320,7 +320,7 @@ function ReceiveModal({ po, onClose }: { po: Po; onClose: () => void }) {
   const openLines = po.po_lines.filter((l) => open(l) > 0)
   const lateBy = po.expected_date ? daysBetween(po.expected_date, today()) : 0
 
-  const qtyPrompt = useQtyPrompt()
+  const qtyPrompt = useQtyPrompt((code) => onScan(code))
   // Scan → how many of this item are in front of you (up to what's still open) → counted in.
   function onScan(code: string) {
     const line = findByCode(openLines.map((l) => ({ ...l.items, line: l })), code)?.line
@@ -331,8 +331,8 @@ function ReceiveModal({ po, onClose }: { po: Po; onClose: () => void }) {
     qtyPrompt.ask({
       title: line.items.name, detail: `${qty(counted)} counted so far · ${qty(left, line.items.uom)} still open`, max: left, confirm: 'Count in',
       onConfirm: (n) => {
-        setCounts((c) => ({ ...c, [line.id]: String(counted + n) }))
-        setMsg({ ok: true, text: `${line.items.name}: ${qty(counted + n)} of ${qty(open(line))}` })
+        setCounts((c) => ({ ...c, [line.id]: String(Math.min(open(line), Number(c[line.id] || 0) + n)) }))
+        setMsg({ ok: true, text: `${line.items.name}: counted ${qty(n)} more` })
       },
     })
   }

@@ -90,7 +90,7 @@ function ReceiptReturn({ saleId, onDone }: { saleId: number; onDone: () => void 
   const [scanMsg, setScanMsg] = useState<string | null>(null)
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<unknown>(null)
-  const qtyPrompt = useQtyPrompt()
+  const qtyPrompt = useQtyPrompt((code) => addNew(code))
 
   if (sale.isLoading) return <Spinner />
   if (!sale.data) return <Card><p className="text-sm text-red-700">Receipt {docNo('sale', saleId)} wasn't found.</p></Card>

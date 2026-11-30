@@ -47,13 +47,18 @@ export function PosPage() {
   const avail = (id: number) => (store ? availability.at(id, store)?.available ?? 0 : 0)
   const inCart = (id: number) => cart.find((l) => l.item_id === id)?.qty ?? 0
 
-  const qtyPrompt = useQtyPrompt()
+  const qtyPrompt = useQtyPrompt((code) => onScan(code))
   function add(item: ItemOverview, n = 1) {
     if (item.kind === 'component') { toast(`${item.name} is a component and isn't sold on its own`, 'error'); return }
-    if (inCart(item.id) + n > avail(item.id)) toast(`Only ${avail(item.id)} ${item.name} available here`, 'error')
-    setCart((c) => c.some((l) => l.item_id === item.id)
-      ? c.map((l) => (l.item_id === item.id ? { ...l, qty: l.qty + n } : l))
-      : [...c, { item_id: item.id, qty: n, discount: 0 }])
+    // Never more than this store has (kits count what can be packed from components too).
+    const max = avail(item.id)
+    if (inCart(item.id) + n > max) toast(`Only ${max} ${item.name} available here`, 'error')
+    setCart((c) => {
+      const have = c.find((l) => l.item_id === item.id)?.qty ?? 0
+      const q = Math.min(have + n, max)
+      if (q <= 0) return c
+      return have ? c.map((l) => (l.item_id === item.id ? { ...l, qty: q } : l)) : [...c, { item_id: item.id, qty: q, discount: 0 }]
+    })
   }
   // A line discount can't be more than the line itself (the database refuses it too).
   const lineGross = (id: number, q: number) => round2(q * (byId.get(id)?.price ?? 0))
@@ -66,7 +71,8 @@ export function PosPage() {
     const item = findByCode(items, code)
     if (!item) toast(`No item has barcode ${code}`, 'error')
     else if (item.kind === 'component') toast(`${item.name} is a component and isn't sold on its own`, 'error')
-    else qtyPrompt.ask({ title: item.name, detail: `${money(item.price)} each · ${avail(item.id)} available here`, confirm: 'Add to sale', onConfirm: (n) => add(item, n) })
+    else if (inCart(item.id) >= avail(item.id)) toast(`No more ${item.name} available here`, 'error')
+    else qtyPrompt.ask({ title: item.name, detail: `${money(item.price)} each · ${avail(item.id)} available here`, max: avail(item.id) - inCart(item.id), confirm: 'Add to sale', onConfirm: (n) => add(item, n) })
   }
 
   // Same arithmetic the database uses in post_sale, so the preview matches the receipt.

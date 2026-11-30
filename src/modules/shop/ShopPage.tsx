@@ -63,7 +63,7 @@ export function ShopPage() {
   const subtotal = cartLines.reduce((s, l) => s + l.n * l.item.price, 0)
   const setN = (id: number, n: number) => setCart((c) => ({ ...c, [id]: Math.max(0, n) }))
 
-  const qtyPrompt = useQtyPrompt()
+  const qtyPrompt = useQtyPrompt((code) => onScan(code))
   // Phone camera → product → how many → added to the order, showing where it's in stock.
   function onScan(code: string) {
     const item = findByCode(catalog.data?.items, code)
