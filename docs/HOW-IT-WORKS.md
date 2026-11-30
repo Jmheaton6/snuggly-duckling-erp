@@ -85,6 +85,8 @@ The interactive version is the **System Map** artifact; this file is the same fa
   - Paying: Dr AP / Cr Cash.
 - **Scan to receive:** each scan of a label adds 1 to that line. A label that isn't on the PO is refused.
 - **If Wright asks** "what happens if they short-ship?": the PO stays Partly received. Close short, and the fill rate shows it.
+- **Arrivals calendar:** a **List | Arrivals calendar** switch (`src/modules/purchasing/PoCalendar.tsx`, reusing `CalendarGrid`) covers last week plus the next four. Each sent PO sits on its expected date (blue). A sent PO past its expected date moves to today in red (Late). Past receipts show in gray (Arrived). Click a day to list those POs and open one. Partly received POs show only as Arrived, because on time is judged by the first delivery. When to *order* stays on the Replenishment calendar: one place per job.
+- **If Wright asks** "why is that PO late?": expected = sent + quoted lead time (Nov 19 + 7 = Nov 26), and nothing has been received yet. When it is received, the first receipt date counts against the supplier's on-time % on the scorecard.
 
 ### Supplier scorecard (Suppliers page)
 - All computed from PO history in `v_supplier_scorecard`:
