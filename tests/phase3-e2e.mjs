@@ -85,9 +85,16 @@ await page.getByRole('button', { name: /Periodic review/ }).click()
 await page.getByRole('button', { name: /Needs an order/ }).click()
 const n = await page.locator('tbody tr').count()
 console.log('  periodic review rows needing an order:', n)
-const createPo = page.getByRole('button', { name: 'Create PO' }).first()
-if (await createPo.count()) { await createPo.click(); console.log('  prefilled PO lines:', await page.locator('[role=dialog] tbody tr').count()); await page.screenshot({ path: `${OUT}/p3-prefilled-po.png` }); await page.keyboard.press('Escape') }
 await page.screenshot({ path: `${OUT}/p3-periodic.png`, fullPage: true })
+
+// 7. PO central: a suggested order day on the Purchase Orders calendar opens a prefilled PO (not saved)
+await page.goto(URL + '#/purchasing')
+await page.getByRole('button', { name: 'Calendar' }).click()
+await page.locator('.bg-gold-100').first().click()
+await page.getByRole('button', { name: 'Create PO' }).first().click()
+console.log('  prefilled PO lines:', await page.locator('[role=dialog] tbody tr').count())
+await page.screenshot({ path: `${OUT}/p3-prefilled-po.png` })
+await page.keyboard.press('Escape')
 
 const a = await alerts()
 console.log(a.length ? 'ALERTS: ' + a.join('; ') : 'no alerts', '·', errors.length ? 'ERRORS: ' + errors.join('; ') : 'no errors')

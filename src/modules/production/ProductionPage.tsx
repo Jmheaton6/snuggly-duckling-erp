@@ -1,6 +1,7 @@
 import { useState } from 'react'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
-import { Check, Play, Plus, X } from 'lucide-react'
+import { Link } from 'react-router-dom'
+import { Check, Factory, Play, Plus, X } from 'lucide-react'
 import { must, rpc, supabase } from '../../lib/supabase'
 import { useBoms, useItems, useLocations } from '../../lib/queries'
 import { addDays, date, dateTime, docNo, money, pct, qty, today } from '../../lib/format'
@@ -76,6 +77,7 @@ export function ProductionPage() {
       </div>
       {wos.isLoading ? <Spinner /> : view === 'report' ? <Report wos={wos.data ?? []} onOpen={setOpen} /> : (
         <>
+          <Suggested />
           <div className="mb-3 flex gap-1 border-b border-zinc-200">
             {TABS.map((t) => (
               <button key={t || 'all'} onClick={() => setTab(t)}
@@ -259,6 +261,54 @@ function CompleteModal({ wo, reasons, onClose }: { wo: Wo; reasons: Reason[]; on
         <div className="sm:col-span-3"><ErrorNote error={error} /></div>
       </div>
     </Modal>
+  )
+}
+
+// Suggested work orders: made items whose on hand + on order is at or below the reorder point, at the EOQ.
+// Same rule as suggested POs on Purchase Orders; the math is on Replenishment.
+type Reorder = { item_id: number; name: string; uom: string; lead_days: number; eoq: number | null; order_by: string | null; below_rop: boolean }
+function Suggested() {
+  const q = useQuery({
+    queryKey: ['stock', 'replenishment', 'production'],
+    queryFn: () => must(supabase.from('v_replenishment').select('item_id, name, uom, lead_days, eoq, order_by, below_rop').eq('kind', 'made').order('name')) as Promise<Reorder[]>,
+  })
+  const due = (q.data ?? []).filter((r) => r.below_rop && Number(r.eoq) > 0)
+  const next = (q.data ?? []).filter((r) => !r.below_rop && r.order_by).sort((a, b) => a.order_by!.localeCompare(b.order_by!))[0]
+  return (
+    <Card className="mb-4" title="Suggested work orders"
+      actions={<Link to="/replenishment" className="text-xs font-medium text-gold-800 hover:underline">Reorder point and EOQ math</Link>}>
+      <ErrorNote error={q.error} />
+      {due.length === 0 ? (
+        <p className="text-sm text-zinc-600">Nothing we make is at its reorder point today.{next && ` Next: ${next.name} on ${date(next.order_by)}.`}</p>
+      ) : (
+        <>
+          <p className="mb-3 text-xs text-zinc-600">On hand + on order is at or below the reorder point, so make the EOQ.</p>
+          <ul className="grid gap-x-6 gap-y-3 text-sm md:grid-cols-2">{due.map((r) => <MakeRow key={r.item_id} r={r} />)}</ul>
+        </>
+      )}
+    </Card>
+  )
+}
+
+function MakeRow({ r }: { r: Reorder }) {
+  const qc = useQueryClient()
+  const toast = useToast()
+  const { data: locations } = useLocations()
+  const [busy, setBusy] = useState(false)
+  const n = Number(r.eoq)
+  async function make() {
+    setBusy(true)
+    try {
+      const id = await rpc<number>('create_production_order', { p_item_id: r.item_id, p_qty: n, p_location_id: locations?.find((l) => l.kind === 'warehouse')?.id, p_due_date: addDays(today(), r.lead_days), p_note: 'Suggested: at the reorder point' })
+      await qc.invalidateQueries()
+      toast(`${docNo('production', id)} created: make ${qty(n)} ${r.name}`)
+    } catch (e) { toast(e instanceof Error ? e.message : 'Could not create the work order', 'error') } finally { setBusy(false) }
+  }
+  return (
+    <li className="flex items-center justify-between gap-2">
+      <span><span className="font-medium">{r.name}</span><span className="block text-xs text-zinc-600">Make {qty(n, r.uom)} in the kitchen</span></span>
+      <Button size="sm" className="shrink-0 whitespace-nowrap" busy={busy} onClick={make}><Factory className="size-3.5" />Create work order</Button>
+    </li>
   )
 }
 

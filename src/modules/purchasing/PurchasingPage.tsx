@@ -1,6 +1,7 @@
 import { useState } from 'react'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
-import { Check, FileText, Mail, PackageCheck, Plus, Printer, Send, Wallet, X } from 'lucide-react'
+import { Link } from 'react-router-dom'
+import { Check, FileText, Mail, PackageCheck, Plus, Printer, Send, ShoppingCart, Wallet, X } from 'lucide-react'
 import { must, rpc, supabase } from '../../lib/supabase'
 import { findByCode, useItems, useLocations, useSuppliers } from '../../lib/queries'
 import { addDays, date, dateTime, docNo, money, qty, today } from '../../lib/format'
@@ -9,8 +10,8 @@ import { useToast } from '../../lib/toast'
 import { DataTable, type Column } from '../../components/DataTable'
 import { printArea } from '../../components/Receipt'
 import { ScanInput } from '../../components/ScanInput'
-import { PoCalendar } from './PoCalendar'
-import { Badge, Button, Drawer, ErrorNote, Field, Input, Modal, PageHeader, Select, Spinner, cx, type Tone } from '../../components/ui'
+import { PoCalendar, type PoDraft, type Reorder } from './PoCalendar'
+import { Badge, Button, Card, Drawer, ErrorNote, Field, Input, Modal, PageHeader, Select, Spinner, cx, type Tone } from '../../components/ui'
 
 type PoLine = { id: number; item_id: number; qty_ordered: number; qty_received: number; unit_cost: number; items: { name: string; sku: string; uom: string; barcode: string } }
 type Bill = { id: number; amount: number; bill_date: string; due_date: string; paid_at: string | null }
@@ -69,12 +70,22 @@ function usePurchaseOrders() {
   })
 }
 
+// Bought items' reorder status, from v_replenishment (the math lives on the Replenishment page).
+function useReorder() {
+  return useQuery({
+    queryKey: ['stock', 'replenishment', 'purchasing'],
+    queryFn: () => must(supabase.from('v_replenishment').select('item_id, name, uom, kind, supplier_id, supplier_name, avg_cost, eoq, order_by, below_rop').neq('kind', 'made').order('name')) as Promise<Reorder[]>,
+  })
+}
+
 export function PurchasingPage() {
   const [tab, setTab] = useState('open')
   const [open, setOpen] = useState<number | null>(null)
   const [creating, setCreating] = useState(false)
   const [view, setView] = useState<View>('list')
   const [day, setDay] = useState(today())
+  const [draft, setDraft] = useState<PoDraft | null>(null)
+  const reorder = useReorder()
   const pos = usePurchaseOrders()
   const match = TABS.find((t) => t.key === tab)!.match
   const rows = (pos.data ?? []).filter((p) => match(p.status))
@@ -94,9 +105,10 @@ export function PurchasingPage() {
   return (
     <>
       <PageHeader title="Purchase orders"
-        description="Order sent → Received → Closed. Expected date = date sent + the supplier's quoted lead time."
+        description="Every PO in one place: what to order, what's on the way, what arrived. Order sent → Received → Closed; expected date = date sent + the supplier's quoted lead time."
         actions={<Button variant="primary" onClick={() => setCreating(true)}><Plus className="size-4" />New purchase order</Button>} />
-      <ErrorNote error={pos.error} />
+      <ErrorNote error={pos.error ?? reorder.error} />
+      <Suggested reorder={reorder.data ?? []} onCreatePo={setDraft} />
       <div className="mb-3 flex items-end gap-1 border-b border-zinc-200">
         {view === 'list' && TABS.map((t) => (
           <button key={t.key} onClick={() => setTab(t.key)}
@@ -105,19 +117,48 @@ export function PurchasingPage() {
           </button>
         ))}
         <div role="group" aria-label="View" className="mb-1.5 ml-auto inline-flex rounded-md bg-zinc-100 p-0.5 text-sm">
-          {([['list', 'List'], ['calendar', 'Arrivals calendar']] as [View, string][]).map(([v, label]) => (
+          {([['list', 'List'], ['calendar', 'Calendar']] as [View, string][]).map(([v, label]) => (
             <button key={v} onClick={() => setView(v)} aria-pressed={view === v} className={cx('whitespace-nowrap rounded px-3 py-1.5', segment(view === v))}>{label}</button>
           ))}
         </div>
       </div>
       {pos.isLoading ? <Spinner /> : view === 'calendar' ? (
-        <PoCalendar pos={pos.data ?? []} day={day} onDay={setDay} onOpenPo={setOpen} />
+        <PoCalendar pos={pos.data ?? []} reorder={reorder.data ?? []} day={day} onDay={setDay} onOpenPo={setOpen} onCreatePo={setDraft} />
       ) : (
         <DataTable rows={rows} columns={columns} rowKey={(p) => p.id} onRowClick={(p) => setOpen(p.id)} search dense searchPlaceholder="Search POs, suppliers…" />
       )}
       {open != null && <PoDrawer po={pos.data?.find((p) => p.id === open)} onClose={() => setOpen(null)} />}
       <NewPoModal open={creating} onClose={() => setCreating(false)} onCreated={(id) => { setCreating(false); setTab('open'); setOpen(id) }} />
+      {draft && <NewPoModal key={draft.supplierId} open initial={draft} onClose={() => setDraft(null)} onCreated={(id) => { setDraft(null); setView('list'); setTab('open'); setOpen(id) }} />}
     </>
+  )
+}
+
+// Suggested POs: items whose on hand + on order is at or below the reorder point, one PO per supplier at the EOQ.
+function Suggested({ reorder, onCreatePo }: { reorder: Reorder[]; onCreatePo: (d: PoDraft) => void }) {
+  const due = reorder.filter((r) => r.below_rop && r.supplier_id && Number(r.eoq) > 0)
+  const bySupplier = new Map<number, Reorder[]>()
+  for (const r of due) bySupplier.set(r.supplier_id!, [...(bySupplier.get(r.supplier_id!) ?? []), r])
+  const next = reorder.filter((r) => !r.below_rop && r.order_by).sort((a, b) => a.order_by!.localeCompare(b.order_by!))[0]
+  return (
+    <Card className="mb-4" title="Suggested POs"
+      actions={<Link to="/replenishment" className="text-xs font-medium text-gold-800 hover:underline">Reorder point and EOQ math</Link>}>
+      {bySupplier.size === 0 ? (
+        <p className="text-sm text-zinc-600">Nothing is at its reorder point today.{next && ` Next: ${next.supplier_name} on ${date(next.order_by)} (see the calendar).`}</p>
+      ) : (
+        <>
+          <p className="mb-3 text-xs text-zinc-600">On hand + on order is at or below the reorder point, so order the EOQ.</p>
+          <ul className="grid gap-x-6 gap-y-3 text-sm md:grid-cols-2">
+            {[...bySupplier].map(([sid, list]) => (
+              <li key={sid} className="flex items-center justify-between gap-2">
+                <span className="min-w-0"><span className="font-medium">{list[0].supplier_name}</span><span className="block truncate text-xs text-zinc-600">{list.map((r) => `${qty(Number(r.eoq), r.uom)} ${r.name}`).join(', ')}</span></span>
+                <Button size="sm" className="shrink-0 whitespace-nowrap" onClick={() => onCreatePo({ supplierId: sid, lines: list.map((r) => ({ item_id: r.item_id, qty: Number(r.eoq) })) })}><ShoppingCart className="size-3.5" />Create PO</Button>
+              </li>
+            ))}
+          </ul>
+        </>
+      )}
+    </Card>
   )
 }
 
@@ -354,7 +395,7 @@ function PoDocument({ po, onClose }: { po: Po; onClose: () => void }) {
 
 type DraftLine = { item_id: string; qty: string }
 
-// Also opened from Replenishment with the supplier and lines filled in.
+// Also opened from a suggested PO with the supplier and lines filled in.
 export function NewPoModal({ open, onClose, onCreated, initial }: {
   open: boolean; onClose: () => void; onCreated: (id: number) => void
   initial?: { supplierId: number; lines: { item_id: number; qty: number }[] }

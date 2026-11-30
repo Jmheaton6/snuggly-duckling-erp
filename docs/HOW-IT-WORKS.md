@@ -85,7 +85,11 @@ The interactive version is the **System Map** artifact; this file is the same fa
   - Paying: Dr AP / Cr Cash.
 - **Scan to receive:** each scan of a label adds 1 to that line. A label that isn't on the PO is refused.
 - **If Wright asks** "what happens if they short-ship?": the PO stays Partly received. Close short, and the fill rate shows it.
-- **Arrivals calendar:** a **List | Arrivals calendar** switch (`src/modules/purchasing/PoCalendar.tsx`, reusing `CalendarGrid`) covers last week plus the next four. Each sent PO sits on its expected date (blue). A sent PO past its expected date moves to today in red (Late). Past receipts show in gray (Arrived). Click a day to list those POs and open one. Partly received POs show only as Arrived, because on time is judged by the first delivery. When to *order* stays on the Replenishment calendar: one place per job.
+- **PO central (one place to see and place POs):** the Purchase Orders page has three parts.
+  - **Suggested POs:** bought items whose on hand + on order is at or below the reorder point, grouped by supplier, each at its EOQ. **Create PO** opens a new PO with the supplier and lines filled in; review it and Send.
+  - **Calendar** (List | Calendar, `src/modules/purchasing/PoCalendar.tsx`, reusing `CalendarGrid`; last week plus the next four): **Order** (gold) = the day a supplier's items reach their reorder point, with a Create PO button for that day's EOQs. **Arriving** (blue) = a sent PO's expected date. **Late** (red) = a sent PO past its expected date, shown on today. **Arrived** (gray) = a receipt. Partly received POs show only as Arrived, because on time is judged by the first delivery.
+  - **The PO list** with its status tabs.
+- **Not here:** the formulas (Replenishment) and work orders for what we make (Production → Suggested work orders). MRP still releases its own planned orders, because that is part of MRP.
 - **If Wright asks** "why is that PO late?": expected = sent + quoted lead time (Nov 19 + 7 = Nov 26), and nothing has been received yet. When it is received, the first receipt date counts against the supplier's on-time % on the scorecard.
 
 ### Supplier scorecard (Suppliers page)
@@ -104,10 +108,10 @@ The interactive version is the **System Map** artifact; this file is the same fa
   - **ROP** = d̄ × L + z × σ × √L
   - **EOQ** = √(2DS ÷ H), with D = d̄ × 365 and H = holding rate × average cost
   - **Periodic review:** order up to d̄(R + L) + zσ√(R + L), minus on hand + on order
-  - **Order-by:** today if at or below ROP, else the day usage brings it down to ROP
-- **Affects:** "Create PO" opens a PO prefilled for each supplier. Settings changes (S, H, z, R) recalculate it immediately.
+  - **Order-by:** today if at or below ROP, else the first day usage brings it to or below ROP: today + ⌈(on hand + on order − ROP) ÷ d̄⌉ (rounded up, migration 0015, so "today" always means "at the reorder point now")
+- **Affects:** nothing is ordered on this page. Its numbers drive Suggested POs and the order calendar on Purchase Orders, and Suggested work orders on Production. Settings changes (S, H, z, R) recalculate all of them immediately.
 - **If Wright asks** "why is the cola EOQ so big?": it's cheap to hold ($0.43 × 25%), so bigger, less frequent orders cost less overall.
-- **On screen:** a legend shows the formula for the current method and the Settings inputs (z, S, H, R, the usage window). In Reorder point mode, **List | Calendar** switches to a 4-week calendar (Sunday → Saturday, `src/components/CalendarGrid.tsx`): each day shows a box per supplier with how many of its items reach the reorder point that day (red = already at or below it, gold = within 7 days). Click a day to list those items with the EOQ to order. Periodic review has no calendar: it orders everything on the review day.
+- **On screen:** a legend shows the formula for the current method and the Settings inputs (z, S, H, R, the usage window), then the item list with Order by and the suggested quantity. Click an item for its math. Periodic review is shown as the other policy from class (its order-up-to math), but the store's suggestions use the reorder point.
 - **If Wright asks** "why does safety stock beat lead-time demand for peanuts?": peanuts are used in trail-mix batches, not daily, so daily usage is lumpy (σ ≈ 2 × d̄), and lumpy demand needs more buffer.
 
 ## Make
@@ -119,6 +123,7 @@ The interactive version is the **System Map** artifact; this file is the same fa
   - **Start:** issues each component (qty started × qty per unit) out of that location. Dr Work in Process / Cr Inventory.
   - **Complete:** good units go on the shelf at material ÷ units started. The scrapped units' cost goes to Production Scrap. Dr Inventory + Dr Production Scrap / Cr Work in Process.
   - **MRP:** a planned work order is a scheduled receipt for the item, and its components are gross requirements.
+- **Suggested work orders:** made items whose on hand + on order is at or below the reorder point, at the EOQ, with **Create work order** (due = today + production lead time). Same rule as Suggested POs; the math is on Replenishment.
 - **Rules:** good + scrapped must equal units started (reworked units are inside good). Scrap or rework needs a quality reason code. Staff enter the actual start and finish times: up to 7 days back, never in the future, finish after start.
 - **Report** (Production → Production report, by finish date):
   - **Yield** = good ÷ started
