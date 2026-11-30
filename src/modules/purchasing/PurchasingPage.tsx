@@ -82,7 +82,7 @@ export function PurchasingPage() {
   const [tab, setTab] = useState('open')
   const [open, setOpen] = useState<number | null>(null)
   const [creating, setCreating] = useState(false)
-  const [view, setView] = useState<View>('list')
+  const [view, setView] = useState<View>('calendar')
   const [day, setDay] = useState(today())
   const [draft, setDraft] = useState<PoDraft | null>(null)
   const reorder = useReorder()
@@ -117,7 +117,7 @@ export function PurchasingPage() {
           </button>
         ))}
         <div role="group" aria-label="View" className="mb-1.5 ml-auto inline-flex rounded-md bg-zinc-100 p-0.5 text-sm">
-          {([['list', 'List'], ['calendar', 'Calendar']] as [View, string][]).map(([v, label]) => (
+          {([['calendar', 'Calendar'], ['list', 'List']] as [View, string][]).map(([v, label]) => (
             <button key={v} onClick={() => setView(v)} aria-pressed={view === v} className={cx('whitespace-nowrap rounded px-3 py-1.5', segment(view === v))}>{label}</button>
           ))}
         </div>
