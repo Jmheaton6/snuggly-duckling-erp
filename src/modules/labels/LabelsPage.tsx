@@ -1,20 +1,19 @@
 import { useState } from 'react'
 import { Download, Printer } from 'lucide-react'
 import { useItems } from '../../lib/queries'
-import { KIND_LABEL, money } from '../../lib/format'
+import { KIND_LABEL, KIND_TABS, money } from '../../lib/format'
 import { buildLabelsPdf, type LabelSize } from '../../lib/labelsPdf'
 import { useToast } from '../../lib/toast'
 import { Barcode } from '../../components/Barcode'
-import { Button, Card, Field, Input, PageHeader, Select, Spinner } from '../../components/ui'
+import { Button, Card, Field, Input, PageHeader, Select, Spinner, cx } from '../../components/ui'
 
-type Which = 'resale' | 'sellable' | 'component' | 'all'
 const FILE_NAME = 'Snuggly Duckling barcode labels.pdf'
 
 // Every item's UPC barcode, shown on screen and downloadable as a print-ready PDF.
 export function LabelsPage() {
   const { data: items, isLoading } = useItems()
   const toast = useToast()
-  const [which, setWhich] = useState<Which>('resale')
+  const [kind, setKind] = useState<string>('resale')
   const [size, setSize] = useState<LabelSize>('large')
   const [copies, setCopies] = useState('1')
   const [only, setOnly] = useState('')
@@ -22,8 +21,7 @@ export function LabelsPage() {
   if (isLoading) return <Spinner />
 
   const all = items ?? []
-  const count = (w: Which) => all.filter((i) => matches(i.kind, w)).length
-  const chosen = all.filter((i) => (only ? i.id === Number(only) : matches(i.kind, which)))
+  const chosen = all.filter((i) => (only ? i.id === Number(only) : !kind || i.kind === kind))
   const n = Math.max(1, Math.min(30, Number(copies) || 1))
   const labels = chosen.flatMap((i) => Array.from({ length: n }, (_, k) => ({ key: `${i.id}-${k}`, item: i })))
   const pages = Math.ceil(labels.length / (size === 'large' ? 15 : 30))
@@ -54,15 +52,15 @@ export function LabelsPage() {
           <Button variant="primary" onClick={() => makePdf('download')} busy={busy === 'download'} disabled={!labels.length}><Download className="size-4" />Download PDF</Button>
         </>} />
       <Card className="mb-4">
-        <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
-          <Field label="Items">
-            <Select value={which} onChange={(e) => { setWhich(e.target.value as Which); setOnly('') }}>
-              <option value="resale">Store shelf products ({count('resale')})</option>
-              <option value="sellable">Everything we sell, incl. made & kits ({count('sellable')})</option>
-              <option value="component">Components & packaging ({count('component')})</option>
-              <option value="all">All items ({count('all')})</option>
-            </Select>
-          </Field>
+        <div role="group" aria-label="Item type" className="mb-3 flex max-w-full overflow-x-auto rounded-md bg-zinc-100 p-0.5 sm:inline-flex">
+          {KIND_TABS.map((t) => (
+            <button key={t.key} onClick={() => { setKind(t.key); setOnly('') }} aria-pressed={!only && kind === t.key}
+              className={cx('whitespace-nowrap rounded px-2.5 py-1 text-xs', !only && kind === t.key ? 'bg-white font-medium text-zinc-900 shadow-xs' : 'text-zinc-600 hover:text-zinc-900')}>
+              {t.label} <span className="num text-zinc-500">{all.filter((i) => !t.key || i.kind === t.key).length}</span>
+            </button>
+          ))}
+        </div>
+        <div className="grid gap-3 sm:grid-cols-3">
           <Field label="Or just one item">
             <Select value={only} onChange={(e) => setOnly(e.target.value)}>
               <option value="">—</option>
@@ -106,11 +104,4 @@ export function LabelsPage() {
       )}
     </>
   )
-}
-
-function matches(kind: string, which: Which) {
-  if (which === 'all') return true
-  if (which === 'resale') return kind === 'resale'
-  if (which === 'sellable') return kind !== 'component'
-  return kind === 'component'
 }
