@@ -83,6 +83,7 @@ The interactive version is the **System Map** artifact; this file is the same fa
   - Sending: "On order", backorder dates, and MRP scheduled receipts.
   - Receiving: stock goes up at the PO price, average cost recalculates, Dr Inventory / Cr Accounts Payable, and a supplier bill is created (due = receipt date + terms).
   - Paying: Dr AP / Cr Cash.
+- **Supplier's items only:** a PO can only contain items that supplier supplies (`items.supplier_id`). The New PO form lists only that supplier's items, and `create_purchase_order` refuses any other (migration 0016), so even a direct API call can't mix them.
 - **Scan to receive:** each scan of a label adds 1 to that line. A label that isn't on the PO is refused.
 - **If Wright asks** "what happens if they short-ship?": the PO stays Partly received. Close short, and the fill rate shows it.
 - **PO central (one place to see and place POs):** the Purchase Orders page has three parts.
