@@ -43,7 +43,7 @@ The interactive version is the **System Map** artifact; this file is the same fa
 ## Sell
 
 ### Point of Sale
-- **Does:** scan or search items, discounts, tax, cash change, printed receipt.
+- **Does:** scan or search items, discounts, tax, cash change, printed receipt. A line discount can't be more than the line (the screen stops at the line total and `post_sale` refuses more, migration 0017); the order discount was already capped at the ticket.
 - **Lives:** POS page → `post_sale` → `sales`, `sale_lines`, `inventory_txns`, `journal_lines`.
 - **Affects:** on hand at that store; Dr Cash / Dr Discounts / Cr Revenue / Cr Tax Payable; Dr COGS / Cr Inventory at average cost; shop availability; MRP on hand. Gift boxes use packed boxes first, then backflush their components.
 - **If Wright asks** "where does COGS come from?": qty × the item's average cost at that moment.
@@ -52,7 +52,7 @@ The interactive version is the **System Map** artifact; this file is the same fa
 - **Does:** a customer (shop) or staff member places a pickup order. Placed → Fulfilled → Closed, or Cancelled.
 - **Lives:** Sales Orders and Customer Shop → `create_sales_order`, `fulfill_sales_order` (runs `post_sale`), `close_`, `cancel_sales_order`.
 - **Affects:** a placed order changes no stock or money. It claims stock in pickup-date order (backorders, with an estimated date) and is a gross requirement in MRP. Fulfilling it posts the sale.
-- **If Wright asks** "how is the estimated available date calculated?": the earliest open PO's expected date, else today + lead time.
+- **If Wright asks** "how is the estimated available date calculated?": the first date when incoming supply covers what the order is short: open PO lines by expected date plus open work orders by due date, added up in date order (`item_eta(item, short)`, migration 0019). If nothing incoming covers it, today + lead time, because a new order is needed.
 
 ### Returns & exchanges
 - **Does:** scan the receipt barcode (or type `S-…`). For each item pick a quantity and a reason.
@@ -109,7 +109,7 @@ The interactive version is the **System Map** artifact; this file is the same fa
   - **Fill rate:** received ÷ ordered, on finished POs.
   - **Owed:** accounts payable. Receiving a PO creates a bill (Dr Inventory, Cr Accounts Payable) due on the receipt date + the supplier's terms (Net 30 = 30 days). Paying it on Purchase Orders clears it (Dr AP, Cr Cash). The column shows the unpaid total, the next due date and the terms. Not part of the rating.
 - **Supplies:** click a supplier to see the active items that name it as their preferred supplier (`items.supplier_id`), with category, average cost and on hand, above the edit form.
-- **Rating:** Keep = ≥ 90% on time and ≥ 95% fill · Replace = < 70% on time or < 90% fill · Watch = in between.
+- **Rating:** Keep = ≥ 90% on time, ≥ 95% fill **and** average lead time ≤ quoted · Replace = < 70% on time or < 90% fill · Watch = in between (the badge says which rule). All three scorecard measures feed it (migration 0018).
 - **On screen:** each badge has its reason under it ("On time 84% < 90%", "Meets both targets"), worked out in `ratingReason()` with the same rules as the view. The rules and the formulas sit in the legend above the table.
 - **If Wright asks** "why not just use the actual lead time for planning?": we could. Right now MRP and the reorder point use the quoted lead time, so a late supplier like Kraft & Crate (16.2 vs 14 days) eats into safety stock. The scorecard is how a manager catches that and either replaces them or raises the lead time on the item.
 
