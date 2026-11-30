@@ -78,6 +78,9 @@ The interactive version is the **System Map** artifact; this file is the same fa
 
 ### Barcodes
 - UPC labels (Barcode Labels page, PDF download). Scanning works by USB scanner, the phone camera, or typing, in POS, receiving, counts and the customer shop.
+- **Labels page:** a type switch (All · Resale · Made · Kits · Components, default Resale) or "Or just one item", label size (15 or 30 per letter page), copies of each, then Open to print or Download PDF. It's only reached from the sidebar (Stock → Barcode Labels).
+- **UPC-A:** 12 digits = 850010 (company prefix) + item number + check digit. Cola = 850010 00106 7.
+- **If Wright asks** "what happens when you scan?": a USB scanner types the digits and Enter like a keyboard; the app looks up the item by barcode (or SKU) and adds it to whatever you're doing: a sale, a receipt, a count, a return.
 
 ## Buy
 
