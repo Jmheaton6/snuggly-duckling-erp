@@ -34,6 +34,22 @@ const n = (v: unknown) => Number(v ?? 0)
 // Metrics for one completed work order (and, summed, for the report).
 const minutes = (w: Wo) => (w.started_at && w.finished_at ? (Date.parse(w.finished_at) - Date.parse(w.started_at)) / 6e4 : 0)
 const onTime = (w: Wo) => !!w.finished_at && !!w.due_date && localDay(w.finished_at) <= w.due_date
+// "45 min" under an hour, "7.6 h" above; per unit in seconds when under a minute.
+const duration = (m: number) => (m < 60 ? `${Math.round(m)} min` : `${(m / 60).toFixed(1)} h`)
+const perUnit = (m: number) => (m < 1 ? `${Math.round(m * 60)} sec` : `${m.toFixed(1)} min`)
+
+type Bom = { parent_id: number; component_id: number; qty_per: number }
+// How many units of a planned work order the components at its location can cover right now
+// (the scarcest component decides), and how many it needs.
+function startable(w: Wo, boms: Bom[] | undefined, items: ItemOverview[] | undefined) {
+  const units = n(w.qty_started ?? w.qty_planned)
+  const lines = (boms ?? []).filter((b) => b.parent_id === w.item_id).map((b) => {
+    const comp = items?.find((i) => i.id === b.component_id)
+    return { ...b, comp, need: units * n(b.qty_per), have: comp?.by_location[w.locations.code] ?? 0 }
+  })
+  const canStart = Math.min(units, ...lines.map((l) => Math.floor(l.have / n(l.qty_per) + 1e-9)))
+  return { units, lines, canStart }
+}
 
 function useWorkOrders() {
   return useQuery({
@@ -48,10 +64,14 @@ function useScrapReasons() {
 export function ProductionPage() {
   const [view, setView] = useState<'orders' | 'report'>('orders')
   const [tab, setTab] = useState<(typeof TABS)[number]>('planned')
-  const [open, setOpen] = useState<number | null>(null)
+  const [opened, setOpen] = useState<number | null>(null)
   const [creating, setCreating] = useState(false)
   const wos = useWorkOrders()
+  const { data: boms } = useBoms()
+  const { data: items } = useItems()
   const rows = (wos.data ?? []).filter((w) => !tab || w.status === tab)
+  // Results only mean something once a work order is done; before that, show whether it can start.
+  const notDone = tab === 'planned' || tab === 'in_progress'
 
   const columns: Column<Wo>[] = [
     { key: 'id', header: 'Work order', render: (w) => <span className="font-medium">{docNo('production', w.id)}</span> },
@@ -59,9 +79,13 @@ export function ProductionPage() {
     { key: 'location', header: 'Location', value: (w) => w.locations.name, render: (w) => w.locations.name },
     { key: 'qty', header: 'Qty', align: 'right', value: (w) => n(w.qty_started ?? w.qty_planned), render: (w) => qty(n(w.qty_started ?? w.qty_planned)) },
     { key: 'due_date', header: 'Due', render: (w) => <span className="flex items-center gap-1.5">{date(w.due_date)}{(w.status === 'planned' || w.status === 'in_progress') && w.due_date && w.due_date < today() && <Badge tone="red">Late</Badge>}</span> },
-    { key: 'good', header: 'Good / scrap', align: 'right', value: (w) => n(w.qty_good), render: (w) => w.status === 'completed' ? <span>{qty(n(w.qty_good))} <span className="text-zinc-500">/</span> <span className={n(w.qty_scrapped) ? 'text-red-700' : 'text-zinc-600'}>{qty(n(w.qty_scrapped))}</span></span> : <span className="text-zinc-500">—</span> },
-    { key: 'yield', header: 'Yield', align: 'right', value: (w) => (w.qty_started ? n(w.qty_good) / n(w.qty_started) : null), render: (w) => (w.status === 'completed' ? pct(n(w.qty_good) / n(w.qty_started), 1) : <span className="text-zinc-500">—</span>) },
-    { key: 'finished_at', header: 'Finished', render: (w) => (w.finished_at ? dateTime(w.finished_at) : <span className="text-zinc-500">—</span>) },
+    ...(tab === 'planned' ? [{ key: 'ready', header: 'Ready to start?', value: (w: Wo) => startable(w, boms, items).canStart, render: (w: Wo) => {
+      const { units, canStart } = startable(w, boms, items)
+      return canStart >= units ? <Badge tone="green">Ready</Badge> : canStart > 0 ? <Badge tone="yellow">Can start {qty(canStart)}</Badge> : <Badge tone="red">Short</Badge>
+    } } as Column<Wo>] : []),
+    { key: 'good', header: 'Good / scrap', hidden: notDone, align: 'right', value: (w) => n(w.qty_good), render: (w) => w.status === 'completed' ? <span>{qty(n(w.qty_good))} <span className="text-zinc-500">/</span> <span className={n(w.qty_scrapped) ? 'text-red-700' : 'text-zinc-600'}>{qty(n(w.qty_scrapped))}</span></span> : <span className="text-zinc-500">—</span> },
+    { key: 'yield', header: 'Yield', align: 'right', hidden: notDone, value: (w) => (w.qty_started ? n(w.qty_good) / n(w.qty_started) : null), render: (w) => (w.status === 'completed' ? pct(n(w.qty_good) / n(w.qty_started), 1) : <span className="text-zinc-500">—</span>) },
+    { key: 'finished_at', header: 'Finished', hidden: notDone, render: (w) => (w.finished_at ? dateTime(w.finished_at) : <span className="text-zinc-500">—</span>) },
     { key: 'status', header: 'Status', render: (w) => <Badge tone={STATUS[w.status].tone}>{STATUS[w.status].label}</Badge> },
   ]
 
@@ -71,9 +95,9 @@ export function ProductionPage() {
         description="Work orders for everything made or packed in-house. Starting one issues its components from stock per the bill of materials; completing it puts the good units on the shelf at the cost of the components used."
         actions={<Button variant="primary" onClick={() => setCreating(true)}><Plus className="size-4" />New work order</Button>} />
       <ErrorNote error={wos.error} />
-      <div className="mb-4 inline-flex rounded-md border border-zinc-300 bg-white p-0.5 text-sm">
+      <div role="group" aria-label="View" className="mb-4 inline-flex rounded-md bg-zinc-100 p-0.5 text-sm">
         {([['orders', 'Work orders'], ['report', 'Production report']] as const).map(([v, label]) => (
-          <button key={v} onClick={() => setView(v)} className={cx('rounded px-3 py-1.5', view === v ? 'bg-zinc-900 font-medium text-white' : 'text-zinc-700 hover:text-zinc-900')}>{label}</button>
+          <button key={v} onClick={() => setView(v)} aria-pressed={view === v} className={cx('whitespace-nowrap rounded px-3 py-1.5', view === v ? 'bg-white font-medium text-zinc-900 shadow-xs' : 'text-zinc-600 hover:text-zinc-900')}>{label}</button>
         ))}
       </div>
       {wos.isLoading ? <Spinner /> : view === 'report' ? <Report wos={wos.data ?? []} onOpen={setOpen} /> : (
@@ -90,7 +114,7 @@ export function ProductionPage() {
           <DataTable rows={rows} columns={columns} rowKey={(w) => w.id} onRowClick={(w) => setOpen(w.id)} search dense searchPlaceholder="Search work orders, items…" />
         </>
       )}
-      {open != null && <WoDrawer wo={wos.data?.find((w) => w.id === open)} all={wos.data ?? []} onOpen={setOpen} onClose={() => setOpen(null)} />}
+      {opened != null && <WoDrawer wo={wos.data?.find((w) => w.id === opened)} all={wos.data ?? []} onOpen={setOpen} onClose={() => setOpen(null)} />}
       <NewWoModal open={creating} onClose={() => setCreating(false)} onCreated={(id) => { setCreating(false); setView('orders'); setTab('planned'); setOpen(id) }} />
     </>
   )
@@ -107,14 +131,8 @@ function WoDrawer({ wo, all, onOpen, onClose }: { wo: Wo | undefined; all: Wo[];
   const [starting, setStarting] = useState(false)
   const [completing, setCompleting] = useState(false)
   if (!wo) return null
-  const units = n(wo.qty_started ?? wo.qty_planned)
-  const lines = (boms ?? []).filter((b) => b.parent_id === wo.item_id).map((b) => {
-    const comp = items?.find((i) => i.id === b.component_id)
-    return { ...b, comp, need: units * n(b.qty_per), have: comp?.by_location[wo.locations.code] ?? 0 }
-  })
+  const { units, lines, canStart } = startable(wo, boms, items)
   const short = wo.status === 'planned' && lines.some((l) => l.need > l.have)
-  // The most units the components on hand here can cover right now (the scarcest component decides).
-  const canStart = Math.min(units, ...lines.map((l) => Math.floor(l.have / n(l.qty_per) + 1e-9)))
   const steps = ['planned', 'in_progress', 'completed'] as const
   const reached = steps.indexOf(wo.status as (typeof steps)[number])
 
@@ -172,7 +190,7 @@ function WoDrawer({ wo, all, onOpen, onClose }: { wo: Wo | undefined; all: Wo[];
         <div className="mt-4"><MathNote title="This work order" lines={[
           ['Yield', `${qty(n(wo.qty_good))} good ÷ ${qty(units)} started = ${pct(n(wo.qty_good) / units, 1)}`],
           ['First-pass yield', `(${qty(n(wo.qty_good))} − ${qty(n(wo.qty_reworked))} reworked) ÷ ${qty(units)} = ${pct((n(wo.qty_good) - n(wo.qty_reworked)) / units, 1)}`],
-          ['Cycle time', `${(minutes(wo) / 60).toFixed(1)} hours start to finish · ${Math.round(minutes(wo))} min ÷ ${qty(units)} started = ${(minutes(wo) / units).toFixed(1)} min per unit`],
+          ['Cycle time', `${duration(minutes(wo))} start to finish · ${Math.round(minutes(wo))} min ÷ ${qty(units)} started = ${perUnit(minutes(wo) / units)} per unit`],
           ['Unit cost (rolled up)', `${money(n(wo.material_cost))} material ÷ ${qty(units)} started = ${money(n(wo.unit_cost))}`],
           ['Scrap cost', `${qty(n(wo.qty_scrapped))} × ${money(n(wo.unit_cost))} = ${money(n(wo.qty_scrapped) * n(wo.unit_cost))} → Production Scrap`],
         ]} /></div>
@@ -457,8 +475,8 @@ function Report({ wos, onOpen }: { wos: Wo[]; onOpen: (id: number) => void }) {
     { key: 'yield', header: 'Yield', align: 'right', value: (r) => r.good / r.started, render: (r) => pct(r.good / r.started, 1) },
     { key: 'fpy', header: 'First-pass', align: 'right', value: (r) => (r.good - r.rework) / r.started, render: (r) => pct((r.good - r.rework) / r.started, 1) },
     { key: 'scrap', header: 'Scrap rate', align: 'right', value: (r) => r.scrap / r.started, render: (r) => pct(r.scrap / r.started, 1) },
-    { key: 'hours', header: 'Hours / order', align: 'right', render: (r) => r.hours.toFixed(1) },
-    { key: 'minPerUnit', header: 'Min / unit', align: 'right', render: (r) => r.minPerUnit.toFixed(1) },
+    { key: 'hours', header: 'Time / order', align: 'right', render: (r) => duration(r.hours * 60) },
+    { key: 'minPerUnit', header: 'Time / unit', align: 'right', render: (r) => perUnit(r.minPerUnit) },
     { key: 'onTime', header: 'On time', align: 'right', render: (r) => pct(r.onTime) },
     { key: 'scrapCost', header: 'Scrap cost', align: 'right', render: (r) => money(r.scrapCost) },
   ]
@@ -489,7 +507,7 @@ function Report({ wos, onOpen }: { wos: Wo[]; onOpen: (id: number) => void }) {
           <Kpi label="Yield" value={pct(good / started, 1)} sub={`${qty(good)} good of ${qty(started)} started`} />
           <Kpi label="First-pass yield" value={pct((good - rework) / started, 1)} sub={`${qty(rework)} reworked before passing`} />
           <Kpi label="Scrap rate" value={pct(scrap / started, 1)} sub={`${qty(scrap)} units · ${money(scrapCost)} written off`} />
-          <Kpi label="Cycle time" value={`${(mins / done.length / 60).toFixed(1)} h`} sub={`per work order · ${(mins / started).toFixed(1)} min per unit`} />
+          <Kpi label="Cycle time" value={duration(mins / done.length)} sub={`per work order · ${perUnit(mins / started)} per unit`} />
           <Kpi label="On-time completion" value={pct((done.length - late) / done.length)} sub={`${done.length - late} of ${done.length} finished by the due date`} tone={late / done.length > 0.1 ? 'bad' : 'good'} />
         </div>
         <MathNote title="How these are calculated (completed work orders that finished in the range)" lines={[
