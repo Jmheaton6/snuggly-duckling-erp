@@ -26,7 +26,13 @@ The interactive version is the **System Map** artifact; this file is the same fa
   Each tile opens the page that explains it (Reports, Financials, Financials, Sales Orders, Purchase Orders, Suppliers).
 - **Lives:** Dashboard → `v_daily_sales` (sales and COGS by day and store), `items.inventory_value`, counts from `sales_orders` / `purchase_orders`, unpaid `supplier_bills`. Roles: `profiles.role`, enforced by database security rules (RLS), not just the menu.
 - **Concept:** gross margin = (net sales − COGS) ÷ net sales, with COGS at weighted average cost. The 7-day tile shows an average per open day (days with sales; Sundays are closed) instead of a % vs last week, because the reset moves the Halloween rush into "last week" and makes a fake drop.
-- **If Wright asks** "is the cashier just hiding menu items?": no. The database itself refuses a cashier's request for purchase orders or financials.
+- **Roles (Nov 30, Leah's review):** three layers.
+  1. **Screens:** a page opens only for the roles its menu item lists (`src/app/nav.ts`); typing the address anyway sends you to the Dashboard (`App.tsx`).
+  2. **Reads:** the books (`journal_lines`, `accounts`, `expenses`) are readable by managers only; purchasing (`purchase_orders`, `po_lines`, `po_receipts`, `po_receipt_lines`, `supplier_bills`) by manager and warehouse (migration 0023). Everything else staff can read. The on-order summary (`v_on_order`) stays visible to all staff so Inventory's On order column is right for everyone.
+  3. **Writes:** every change goes through a database function that checks the role. Ringing up a sale is manager or cashier; the warehouse can post a sale only when handing over an open pickup order (migration 0024).
+  - Dashboard: money tiles (sales, margin, inventory value, owed) and the sales chart are for managers; POs in transit also for the warehouse. Ripple view is manager-only (it shows journal entries).
+  - Checked by `tests/roles-live.mjs` against the live site (the local test database has no roles, so RLS can't run in `db:check`; `db:check` covers the POS-sale role rule).
+- **If Wright asks** "is the cashier just hiding menu items?": no. The page won't open for a cashier even by typing its address, and the database refuses a cashier's request to read the books or purchasing, or to do anything a cashier isn't allowed to do.
 
 ## Wow factor: Ripple view
 - **Does:** a live feed of every transaction. For the one you pick (or the newest, with **Following live** on), it shows:
