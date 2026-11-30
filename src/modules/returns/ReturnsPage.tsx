@@ -6,6 +6,7 @@ import { findByCode, useItems, useLocations, useSettings } from '../../lib/queri
 import { dateTime, docNo, money, qty } from '../../lib/format'
 import { useToast } from '../../lib/toast'
 import { ScanInput } from '../../components/ScanInput'
+import { useQtyPrompt } from '../../components/QtyPrompt'
 import { DataTable, type Column } from '../../components/DataTable'
 import { Badge, Button, Card, ErrorNote, Input, PageHeader, Select, Spinner, cx } from '../../components/ui'
 
@@ -89,6 +90,7 @@ function ReceiptReturn({ saleId, onDone }: { saleId: number; onDone: () => void 
   const [scanMsg, setScanMsg] = useState<string | null>(null)
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<unknown>(null)
+  const qtyPrompt = useQtyPrompt()
 
   if (sale.isLoading) return <Spinner />
   if (!sale.data) return <Card><p className="text-sm text-red-700">Receipt {docNo('sale', saleId)} wasn't found.</p></Card>
@@ -111,8 +113,13 @@ function ReceiptReturn({ saleId, onDone }: { saleId: number; onDone: () => void 
   function addNew(code: string) {
     const item = findByCode(items?.filter((i) => i.kind !== 'component'), code)
     if (!item) { setScanMsg(`${code} isn't a product we sell`); return }
-    setNewLines((ls) => ls.some((l) => l.item_id === item.id) ? ls.map((l) => (l.item_id === item.id ? { ...l, qty: l.qty + 1 } : l)) : [...ls, { item_id: item.id, qty: 1 }])
-    setScanMsg(`Added ${item.name}`)
+    qtyPrompt.ask({
+      title: item.name, detail: `${money(item.price)} each · going out in the exchange`, confirm: 'Add',
+      onConfirm: (n) => {
+        setNewLines((ls) => ls.some((l) => l.item_id === item.id) ? ls.map((l) => (l.item_id === item.id ? { ...l, qty: l.qty + n } : l)) : [...ls, { item_id: item.id, qty: n }])
+        setScanMsg(`Added ${n} × ${item.name}`)
+      },
+    })
   }
   async function save() {
     setBusy(true); setError(null)
@@ -177,6 +184,7 @@ function ReceiptReturn({ saleId, onDone }: { saleId: number; onDone: () => void 
           <p className="mb-2 text-sm font-medium">New items going out</p>
           <ScanInput onScan={addNew} continuous placeholder="Scan or type the new item" />
           {scanMsg && <p className="mt-1.5 text-xs text-zinc-700">{scanMsg}</p>}
+          {qtyPrompt.prompt}
           {newLines.length > 0 && (
             <ul className="mt-2 divide-y divide-zinc-100 text-sm">
               {newLines.map((l) => {

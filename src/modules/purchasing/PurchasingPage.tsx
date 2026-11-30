@@ -10,6 +10,7 @@ import { useToast } from '../../lib/toast'
 import { DataTable, type Column } from '../../components/DataTable'
 import { printArea } from '../../components/Receipt'
 import { ScanInput } from '../../components/ScanInput'
+import { useQtyPrompt } from '../../components/QtyPrompt'
 import { PoCalendar, type PoDraft, type Suggestion } from './PoCalendar'
 import { makes, useMrpPlan } from '../mrp/useMrpPlan'
 import { Badge, Button, Card, Drawer, ErrorNote, Field, Input, Modal, PageHeader, Select, Spinner, cx, type Tone } from '../../components/ui'
@@ -319,12 +320,21 @@ function ReceiveModal({ po, onClose }: { po: Po; onClose: () => void }) {
   const openLines = po.po_lines.filter((l) => open(l) > 0)
   const lateBy = po.expected_date ? daysBetween(po.expected_date, today()) : 0
 
+  const qtyPrompt = useQtyPrompt()
+  // Scan → how many of this item are in front of you (up to what's still open) → counted in.
   function onScan(code: string) {
     const line = findByCode(openLines.map((l) => ({ ...l.items, line: l })), code)?.line
     if (!line) { setMsg({ ok: false, text: `${code} is not on this PO` }); return }
-    const next = Math.min(open(line), Number(counts[line.id] || 0) + 1)
-    setCounts((c) => ({ ...c, [line.id]: String(next) }))
-    setMsg({ ok: true, text: `${line.items.name}: ${next} of ${qty(open(line))}` })
+    const counted = Number(counts[line.id] || 0)
+    const left = open(line) - counted
+    if (left <= 0) { setMsg({ ok: false, text: `${line.items.name}: all ${qty(open(line))} already counted` }); return }
+    qtyPrompt.ask({
+      title: line.items.name, detail: `${qty(counted)} counted so far · ${qty(left, line.items.uom)} still open`, max: left, confirm: 'Count in',
+      onConfirm: (n) => {
+        setCounts((c) => ({ ...c, [line.id]: String(counted + n) }))
+        setMsg({ ok: true, text: `${line.items.name}: ${qty(counted + n)} of ${qty(open(line))}` })
+      },
+    })
   }
   async function save() {
     setBusy(true); setError(null)
@@ -376,6 +386,7 @@ function ReceiveModal({ po, onClose }: { po: Po; onClose: () => void }) {
         <span className="text-xs text-zinc-600">Receiving less than ordered leaves the PO partly received.</span>
       </div>
       <div className="mt-3"><ErrorNote error={error} /></div>
+      {qtyPrompt.prompt}
     </Modal>
   )
 }

@@ -8,6 +8,7 @@ import { money } from '../../lib/format'
 import { useToast } from '../../lib/toast'
 import type { ItemOverview } from '../../lib/types'
 import { ScanInput } from '../../components/ScanInput'
+import { useQtyPrompt } from '../../components/QtyPrompt'
 import { ReceiptModal } from '../../components/Receipt'
 import { Badge, Button, Card, ErrorNote, Field, Input, PageHeader, Select, Spinner, cx } from '../../components/ui'
 
@@ -46,6 +47,7 @@ export function PosPage() {
   const avail = (id: number) => (store ? availability.at(id, store)?.available ?? 0 : 0)
   const inCart = (id: number) => cart.find((l) => l.item_id === id)?.qty ?? 0
 
+  const qtyPrompt = useQtyPrompt()
   function add(item: ItemOverview, n = 1) {
     if (item.kind === 'component') { toast(`${item.name} is a component and isn't sold on its own`, 'error'); return }
     if (inCart(item.id) + n > avail(item.id)) toast(`Only ${avail(item.id)} ${item.name} available here`, 'error')
@@ -59,10 +61,12 @@ export function PosPage() {
     : c.map((l) => (l.item_id === id ? { ...l, qty: q, discount: Math.min(l.discount, lineGross(id, q)) } : l))))
   const setLineDisc = (id: number, d: number) => setCart((c) => c.map((l) => (l.item_id === id ? { ...l, discount: Math.min(Math.max(0, d), lineGross(id, l.qty)) } : l)))
 
+  // Scan → a quantity window (starts at 1, Enter confirms) → added to the sale.
   function onScan(code: string) {
     const item = findByCode(items, code)
     if (!item) toast(`No item has barcode ${code}`, 'error')
-    else add(item)
+    else if (item.kind === 'component') toast(`${item.name} is a component and isn't sold on its own`, 'error')
+    else qtyPrompt.ask({ title: item.name, detail: `${money(item.price)} each · ${avail(item.id)} available here`, confirm: 'Add to sale', onConfirm: (n) => add(item, n) })
   }
 
   // Same arithmetic the database uses in post_sale, so the preview matches the receipt.
@@ -211,6 +215,7 @@ export function PosPage() {
         </Card>
       </div>
       <ReceiptModal saleId={receipt} onClose={() => setReceipt(null)} />
+      {qtyPrompt.prompt}
     </>
   )
 }

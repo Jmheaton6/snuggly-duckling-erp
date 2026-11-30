@@ -11,6 +11,7 @@ import type { Availability, Item, SalesOrderLineRow, SalesOrderRow } from '../..
 import { Badge, Button, Card, ErrorNote, Field, Input, Select, Spinner, cx } from '../../components/ui'
 import { Logo } from '../../app/Shell'
 import { CameraScanner } from '../../components/ScanInput'
+import { useQtyPrompt } from '../../components/QtyPrompt'
 
 const STATUS: Record<string, { label: string; tone: 'yellow' | 'blue' | 'green' | 'gray' }> = {
   placed: { label: 'Order placed', tone: 'yellow' }, fulfilled: { label: 'Ready for pickup', tone: 'blue' },
@@ -62,13 +63,19 @@ export function ShopPage() {
   const subtotal = cartLines.reduce((s, l) => s + l.n * l.item.price, 0)
   const setN = (id: number, n: number) => setCart((c) => ({ ...c, [id]: Math.max(0, n) }))
 
-  // Phone camera → product: add one to the order and show where it's in stock.
+  const qtyPrompt = useQtyPrompt()
+  // Phone camera → product → how many → added to the order, showing where it's in stock.
   function onScan(code: string) {
     const item = findByCode(catalog.data?.items, code)
     if (!item) { setScanMsg(`No product has barcode ${code}`); toast(`No product has barcode ${code}`, 'error'); return }
-    setCart((c) => ({ ...c, [item.id]: (c[item.id] ?? 0) + 1 }))
-    setLastScanned(item.id)
-    setScanMsg(`Added ${item.name} (${money(item.price)})`)
+    qtyPrompt.ask({
+      title: item.name, detail: `${money(item.price)} each`, confirm: 'Add to order',
+      onConfirm: (n) => {
+        setCart((c) => ({ ...c, [item.id]: (c[item.id] ?? 0) + n }))
+        setLastScanned(item.id)
+        setScanMsg(`Added ${n} × ${item.name} (${money(item.price * n)})`)
+      },
+    })
   }
 
   async function placeOrder() {
@@ -247,6 +254,7 @@ export function ShopPage() {
         </button>
       )}
       {scanning && <CameraScanner continuous message={scanMsg} onResult={onScan} onClose={() => setScanning(false)} />}
+      {qtyPrompt.prompt}
     </div>
   )
 }

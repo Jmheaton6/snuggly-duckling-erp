@@ -28,8 +28,9 @@ const p = await login('cashier@snugglyduckling.example')
 // POS: scan Cola (UPC of item 6 = 850010000106?) by typing the SKU, plus a kit by tapping.
 await p.goto(URL + '#/pos'); await p.waitForTimeout(2000)
 const scan = p.locator('[data-scan-input]')
-await scan.fill('SD-1101'); await scan.press('Enter')
-await scan.fill('SD-1101'); await scan.press('Enter')
+// Each scan opens the quantity window (starts at 1); Enter confirms.
+await scan.fill('SD-1101'); await scan.press('Enter'); await p.locator('[data-qty-prompt]').waitFor(); await p.keyboard.press('Enter')
+await scan.fill('SD-1101'); await scan.press('Enter'); await p.locator('[data-qty-prompt]').waitFor(); await p.keyboard.press('Enter')
 await p.getByRole('button', { name: /Movie Night Box/ }).first().click()
 await p.getByPlaceholder('0').fill('10')   // 10% order discount
 await shot(p, 'p2-pos-cart')

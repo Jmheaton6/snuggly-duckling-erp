@@ -45,7 +45,7 @@ await page.keyboard.press('Escape')
 // 3. Scan to receive
 await page.getByRole('button', { name: 'Receive items' }).click()
 const scan = page.getByPlaceholder('Scan an item label to count it in')
-for (let i = 0; i < 3; i++) { await scan.fill('850010001067'); await scan.press('Enter') }
+for (let i = 0; i < 3; i++) { await scan.fill('850010001067'); await scan.press('Enter'); await page.locator('[data-qty-prompt]').waitFor(); await page.keyboard.press('Enter') }
 console.log('  after 3 scans:', await page.getByText(/Cola 12 oz Can: \d+ of/).innerText())
 await scan.fill('850010001012'); await scan.press('Enter')
 console.log('  wrong label:', await page.getByText(/is not on this PO/).innerText())

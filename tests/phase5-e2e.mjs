@@ -51,7 +51,7 @@ await page.getByRole('button', { name: 'Exchange', exact: true }).click()
 await row('Cola 12 oz Can').locator('input').fill('1')
 await row('Cola 12 oz Can').locator('select').selectOption({ label: 'Wrong item purchased' })
 const newScan = page.getByPlaceholder('Scan or type the new item')
-for (let i = 0; i < 2; i++) { await newScan.fill('SD-1103'); await newScan.press('Enter') }
+for (let i = 0; i < 2; i++) { await newScan.fill('SD-1103'); await newScan.press('Enter'); await page.locator('[data-qty-prompt]').waitFor(); await page.keyboard.press('Enter') }
 console.log('  exchange preview:', (await page.locator('dl').last().innerText()).replace(/\n/g, ' '))
 await page.screenshot({ path: `${OUT}/p5-exchange.png` })
 await page.getByRole('button', { name: 'Complete exchange' }).click()

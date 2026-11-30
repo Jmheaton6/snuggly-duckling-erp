@@ -105,7 +105,8 @@ export function Modal({ open, onClose, title, children, footer, wide }: { open: 
   useEffect(() => {
     if (!open) return
     // Capture phase + stop: Escape closes only this modal, not a drawer underneath it.
-    const onKey = (e: KeyboardEvent) => { if (e.key === 'Escape') { e.stopImmediatePropagation(); onClose() } }
+    // A quantity prompt on top handles its own Escape.
+    const onKey = (e: KeyboardEvent) => { if (e.key === 'Escape' && !document.querySelector('[data-qty-prompt]')) { e.stopImmediatePropagation(); onClose() } }
     window.addEventListener('keydown', onKey, true)
     return () => window.removeEventListener('keydown', onKey, true)
   }, [open, onClose])
@@ -127,7 +128,7 @@ export function Modal({ open, onClose, title, children, footer, wide }: { open: 
 export function Drawer({ open, onClose, title, subtitle, children }: { open: boolean; onClose: () => void; title: ReactNode; subtitle?: ReactNode; children: ReactNode }) {
   useEffect(() => {
     if (!open) return
-    const onKey = (e: KeyboardEvent) => e.key === 'Escape' && onClose()
+    const onKey = (e: KeyboardEvent) => e.key === 'Escape' && !document.querySelector('[data-qty-prompt]') && onClose()
     window.addEventListener('keydown', onKey)
     return () => window.removeEventListener('keydown', onKey)
   }, [open, onClose])
