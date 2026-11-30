@@ -4,10 +4,10 @@ import { useQuery } from '@tanstack/react-query'
 import { ArrowDown, ArrowRight, BookOpen, CircleCheck, FileText, Package, Radio, Waves } from 'lucide-react'
 import { must, rpc, supabase } from '../../lib/supabase'
 import { addDays, date, dateTime, docNo, money, qty, today } from '../../lib/format'
-import { Badge, Card, ErrorNote, PageHeader, Spinner, cx } from '../../components/ui'
+import { Badge, Card, ErrorNote, Input, PageHeader, Select, Spinner, cx } from '../../components/ui'
 import { mondayOf } from '../mrp/engine'
 
-// One row per transaction (from recent_activity) and what it wrote (from ripple).
+// One row per transaction (from find_activity) and what it wrote (from ripple).
 type Activity = { ref_type: string; ref_id: number; ts: string; lines: number; kinds: string }
 type Ledger = {
   id: number; item_id: number; item: string; sku: string; uom: string; location: string; location_kind: string
@@ -45,14 +45,33 @@ const SCREENS: Record<string, string[]> = {
   sales_order: ['Sales Orders', 'Customer Shop', 'Inventory (committed / backordered)', 'MRP (gross requirements)'],
   purchase_order: ['Purchase Orders', 'Inventory (on order)', 'Sales Orders (est. available dates)', 'MRP (scheduled receipts)', 'Replenishment'],
 }
+// Find a transaction by its document number: S-17164 (sale), SO-, PO- (and its receipts), WO-, R-, TR-; a bare number matches any type.
+const DOC_SEARCH: [RegExp, string | null][] = [[/^SO-?0*(\d+)$/i, 'sales_order'], [/^PO-?0*(\d+)$/i, 'purchase_order'], [/^WO-?0*(\d+)$/i, 'production'],
+  [/^TR-?0*(\d+)$/i, 'transfer'], [/^R-?0*(\d+)$/i, 'return'], [/^S-?0*(\d+)$/i, 'sale'], [/^#?0*(\d+)$/, null]]
+function parseDoc(text: string): { type: string | null; id: number } | null {
+  for (const [re, type] of DOC_SEARCH) { const m = text.trim().match(re); if (m) return { type, id: Number(m[1]) } }
+  return null
+}
+const TYPES: [string, string][] = [['', 'All types'], ['sale', 'Sales'], ['return', 'Returns'], ['sales_order', 'Sales orders placed'], ['purchase_order', 'Purchase orders sent'],
+  ['po_receipt', 'PO receipts'], ['production', 'Production'], ['transfer', 'Transfers'], ['adjustment', 'Stock adjustments'], ['bill_payment', 'Supplier payments'], ['expense', 'Expenses']]
+const PERIODS: [string, string][] = [['1', 'Today'], ['7', 'Last 7 days'], ['45', 'Last 45 days'], ['365', 'Last 365 days'], ['', 'All time']]
+const LIMIT = 100
+
 const mrpWeek = (d: string) => Math.max(1, Math.floor((Date.parse(d) - Date.parse(mondayOf(today()))) / (7 * 864e5)) + 1)
 const signed = (n: number, f: (n: number) => string) => (n > 0 ? '+' : n < 0 ? '−' : '') + f(Math.abs(n))
 
 export function RipplePage() {
   const [params, setParams] = useSearchParams()
   const [follow, setFollow] = useState(!params.get('type'))
-  const feed = useQuery({ queryKey: ['inventory_txns', 'journal_lines', 'activity'], queryFn: () => rpc<Activity[]>('recent_activity', { p_days: 45, p_limit: 60 }) })
   const wanted = params.get('type') ? { ref_type: params.get('type')!, ref_id: Number(params.get('id')) } : null
+  // A document number searches all of history; otherwise filter by type and period.
+  const [search, setSearch] = useState(wanted ? docOf({ ...wanted, kinds: '' }) : '')
+  const [type, setType] = useState('')
+  const [period, setPeriod] = useState('45')
+  const doc = parseDoc(search)
+  const args = doc ? { p_type: doc.type, p_id: doc.id, p_limit: LIMIT }
+    : { p_type: type || null, p_from: period ? addDays(today(), -(Number(period) - 1)) : null, p_to: period ? today() : null, p_limit: LIMIT }
+  const feed = useQuery({ queryKey: ['inventory_txns', 'journal_lines', 'activity', args], queryFn: () => rpc<Activity[]>('find_activity', args) })
   const [picked, setPicked] = useState<Activity | null>(null)
 
   // Follow live: always show the newest transaction. A deep link (from a receipt) picks that one.
@@ -60,6 +79,8 @@ export function RipplePage() {
   const fromLink = wanted ? list.find((a) => a.ref_type === wanted.ref_type && a.ref_id === wanted.ref_id) : undefined
   const current = follow ? list[0] : picked ?? fromLink ?? list[0]
   function choose(a: Activity) { setFollow(false); setPicked(a); if (wanted) setParams({}) }
+  // Changing the search or filters starts from the newest match.
+  const refine = (f: () => void) => { f(); setPicked(null); setFollow(false); if (wanted) setParams({}) }
 
   return (
     <>
@@ -72,8 +93,18 @@ export function RipplePage() {
           actions={<button onClick={() => setFollow((f) => !f)} className={cx('inline-flex items-center gap-1.5 rounded-full px-2.5 py-1 text-xs font-medium ring-1 ring-inset', follow ? 'bg-green-100 text-green-700 ring-green-200' : 'text-zinc-700 ring-zinc-300 hover:bg-zinc-50')}>
             <Radio className={cx('size-3.5', follow && 'animate-pulse')} />{follow ? 'Following live' : 'Follow live'}
           </button>}>
-          {feed.isLoading ? <Spinner /> : (
-            <ul className="max-h-[70vh] divide-y divide-zinc-100 overflow-y-auto text-sm">
+          <div className="space-y-2 border-b border-zinc-100 px-4 py-3">
+            <Input value={search} onChange={(e) => refine(() => setSearch(e.target.value))} placeholder="Find S-17164, PO-00202, WO-00168…" aria-label="Find a document number" />
+            {!doc && (
+              <div className="grid grid-cols-2 gap-2">
+                <Select value={type} onChange={(e) => refine(() => setType(e.target.value))} aria-label="Type" className="h-8 text-xs">{TYPES.map(([v, l]) => <option key={v} value={v}>{l}</option>)}</Select>
+                <Select value={period} onChange={(e) => refine(() => setPeriod(e.target.value))} aria-label="Period" className="h-8 text-xs">{PERIODS.map(([v, l]) => <option key={v} value={v}>{l}</option>)}</Select>
+              </div>
+            )}
+            {search && !doc && <p className="text-xs text-zinc-600">Type a document number like S-17164 or PO-202.</p>}
+          </div>
+          {feed.isLoading ? <Spinner /> : list.length === 0 ? <p className="px-4 py-6 text-sm text-zinc-600">Nothing found.</p> : (
+            <ul className="max-h-[60vh] divide-y divide-zinc-100 overflow-y-auto text-sm">
               {list.map((a) => {
                 const on = current && a.ref_type === current.ref_type && a.ref_id === current.ref_id && a.ts === current.ts
                 return (
@@ -87,8 +118,9 @@ export function RipplePage() {
               })}
             </ul>
           )}
+          {list.length === LIMIT && <p className="border-t border-zinc-100 px-4 py-2 text-xs text-zinc-600">Showing the newest {LIMIT}. Pick a type or a shorter period, or search a number.</p>}
         </Card>
-        <div className="min-w-0">{current ? <Ripple key={`${current.ref_type}-${current.ref_id}-${current.ts}`} a={current} /> : !feed.isLoading && <Card><p className="text-sm text-zinc-600">No activity in the last 45 days.</p></Card>}</div>
+        <div className="min-w-0">{current ? <Ripple key={`${current.ref_type}-${current.ref_id}-${current.ts}`} a={current} /> : !feed.isLoading && <Card><p className="text-sm text-zinc-600">No matching transactions.</p></Card>}</div>
       </div>
     </>
   )

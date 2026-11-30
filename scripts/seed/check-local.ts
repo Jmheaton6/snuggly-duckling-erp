@@ -128,6 +128,10 @@ const rs = act.find((a) => a.ref_type === 'sale')!
 const rp = (await one(`select ripple('sale', ${rs.ref_id}, '${(rs.ts as Date).toISOString()}') r`)).r as { ledger: { qty: string }[]; journal: { debit: string; credit: string }[] }
 const dr = rp.journal.reduce((t, j) => t + Number(j.debit), 0), crd = rp.journal.reduce((t, j) => t + Number(j.credit), 0)
 check(act.length === 20 && rp.ledger.length > 0 && Math.abs(dr - crd) < 0.005, `recent_activity + ripple: sale #${rs.ref_id} → ${rp.ledger.length} ledger rows, journal ${dr.toFixed(2)} = ${crd.toFixed(2)}`)
+const anySale = await one(`select max(id) as id from sales`), anyPo = await one(`select po_id from po_receipts group by po_id having count(*) > 0 limit 1`)
+const foundSale = await q(`select * from find_activity('sale', ${anySale.id})`)
+const foundPo = await q(`select ref_type from find_activity('purchase_order', ${anyPo.po_id})`)
+check(foundSale.length === 1 && foundPo.some((r) => r.ref_type === 'purchase_order') && foundPo.some((r) => r.ref_type === 'po_receipt'), `find_activity: S-${anySale.id} found; PO-${anyPo.po_id} found with its receipts`)
 
 // Role enforcement inside the business functions (as the API would call them).
 await db.exec(`insert into auth.users values ('00000000-0000-0000-0000-00000000000c', 'c@x'), ('00000000-0000-0000-0000-00000000000e', 'e@x');
