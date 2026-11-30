@@ -28,9 +28,11 @@ type Row = Supplier & { score?: Score }
 function ratingReason(s: Score) {
   const onTime = s.on_time_rate == null ? null : Number(s.on_time_rate), fill = s.fill_rate == null ? null : Number(s.fill_rate)
   if (s.rating === 'New') return 'No receipts yet'
-  if (s.rating === 'Keep') return 'Meets both targets'
+  if (s.rating === 'Keep') return 'Meets all three targets'
   if (s.rating === 'Replace') return onTime != null && onTime < 0.7 ? `On time ${pct(onTime)} < 70%` : `Fill ${pct(fill, 1)} < 90%`
-  return onTime != null && onTime < 0.9 ? `On time ${pct(onTime)} < 90%` : `Fill ${pct(fill, 1)} < 95%`
+  if (onTime != null && onTime < 0.9) return `On time ${pct(onTime)} < 90%`
+  if (fill != null && fill < 0.95) return `Fill ${pct(fill, 1)} < 95%`
+  return `Lead time ${Number(s.avg_actual_lead)} > ${s.quoted_lead} days quoted`
 }
 
 export function SuppliersPage() {
@@ -77,7 +79,7 @@ export function SuppliersPage() {
       <div className="mb-3 grid gap-1.5 rounded-md border border-zinc-200 bg-white px-3 py-2 text-xs text-zinc-700">
         <div className="flex flex-wrap gap-x-5 gap-y-1">
           <span className="w-16 font-medium text-zinc-800">Rating</span>
-          <span><Badge tone="green">Keep</Badge> on time ≥ 90% and fill ≥ 95%</span>
+          <span><Badge tone="green">Keep</Badge> on time ≥ 90%, fill ≥ 95% and lead time ≤ quoted</span>
           <span><Badge tone="red">Replace</Badge> on time &lt; 70% or fill &lt; 90%</span>
           <span><Badge tone="yellow">Watch</Badge> everything in between</span>
         </div>

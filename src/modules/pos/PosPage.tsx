@@ -53,8 +53,11 @@ export function PosPage() {
       ? c.map((l) => (l.item_id === item.id ? { ...l, qty: l.qty + n } : l))
       : [...c, { item_id: item.id, qty: n, discount: 0 }])
   }
-  const setQty = (id: number, q: number) => setCart((c) => (q <= 0 ? c.filter((l) => l.item_id !== id) : c.map((l) => (l.item_id === id ? { ...l, qty: q } : l))))
-  const setLineDisc = (id: number, d: number) => setCart((c) => c.map((l) => (l.item_id === id ? { ...l, discount: Math.max(0, d) } : l)))
+  // A line discount can't be more than the line itself (the database refuses it too).
+  const lineGross = (id: number, q: number) => round2(q * (byId.get(id)?.price ?? 0))
+  const setQty = (id: number, q: number) => setCart((c) => (q <= 0 ? c.filter((l) => l.item_id !== id)
+    : c.map((l) => (l.item_id === id ? { ...l, qty: q, discount: Math.min(l.discount, lineGross(id, q)) } : l))))
+  const setLineDisc = (id: number, d: number) => setCart((c) => c.map((l) => (l.item_id === id ? { ...l, discount: Math.min(Math.max(0, d), lineGross(id, l.qty)) } : l)))
 
   function onScan(code: string) {
     const item = findByCode(items, code)
