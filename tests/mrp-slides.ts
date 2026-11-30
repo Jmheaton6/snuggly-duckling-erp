@@ -62,4 +62,16 @@ const rows = (r: ReturnType<typeof runMrp>, id: number) => {
   })
   console.log('ok   slide 22: table top (L4L, LT 3)')
 }
+// Master production schedule: gross = the greater of forecast and customer orders, plus dependent demand.
+// Forecast 50/week; orders 80 (wk 1) and 30 (wk 2); a parent's planned release adds 10 in wk 3.
+{
+  const items = [item(1, 'Box', 0, 0, null), item(2, 'Popcorn', 0, 0, null)]
+  const boms = [{ parent_id: 1, component_id: 2, qty_per: 1 }]
+  const order = (id: number, q: number, w: number): Peg => ({ ...peg(id, q, w), kind: 'order' })
+  const r = runMrp({ items, boms, demand: [order(2, 80, 1), order(2, 30, 2), order(1, 10, 3)], receipts: [], today: MON, weeks: 3,
+    forecast: new Map([[2, [50, 50, 50]]]) })
+  assert.deepEqual(r.records.get(2)!.gross, [80, 50, 60])   // max(50, 80) · max(50, 30) · 50 + 10 from the box
+  console.log('ok   MPS: greater of forecast and orders, plus dependent demand')
+}
+
 console.log('\nMRP engine matches the slide answers')

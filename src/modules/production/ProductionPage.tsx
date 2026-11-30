@@ -6,6 +6,8 @@ import { must, rpc, supabase } from '../../lib/supabase'
 import { useBoms, useItems, useLocations } from '../../lib/queries'
 import { addDays, date, dateTime, docNo, money, pct, qty, today } from '../../lib/format'
 import { useToast } from '../../lib/toast'
+import { makes, useMrpPlan } from '../mrp/useMrpPlan'
+import type { PlannedOrder } from '../mrp/engine'
 import type { ItemOverview } from '../../lib/types'
 import { DataTable, type Column } from '../../components/DataTable'
 import { Badge, Button, Card, Drawer, ErrorNote, Field, Input, Kpi, MathNote, Modal, PageHeader, Select, Spinner, cx, type Tone } from '../../components/ui'
@@ -324,49 +326,46 @@ function CompleteModal({ wo, reasons, onClose }: { wo: Wo; reasons: Reason[]; on
   )
 }
 
-// Suggested work orders: made items whose on hand + on order is at or below the reorder point, at the EOQ.
-// Same rule as suggested POs on Purchase Orders; the math is on Replenishment.
-type Reorder = { item_id: number; name: string; uom: string; lead_days: number; eoq: number | null; order_by: string | null; below_rop: boolean }
+// Suggested work orders: MRP's planned orders for things we make or pack whose start date
+// (need date − production lead time) is today or already past. Later ones are on the MRP page.
 function Suggested() {
-  const q = useQuery({
-    queryKey: ['stock', 'replenishment', 'production'],
-    queryFn: () => must(supabase.from('v_replenishment').select('item_id, name, uom, lead_days, eoq, order_by, below_rop').eq('kind', 'made').order('name')) as Promise<Reorder[]>,
-  })
-  const due = (q.data ?? []).filter((r) => r.below_rop && Number(r.eoq) > 0)
-  const next = (q.data ?? []).filter((r) => !r.below_rop && r.order_by).sort((a, b) => a.order_by!.localeCompare(b.order_by!))[0]
+  const { plan, isLoading, error } = useMrpPlan(6)
+  const t = today()
+  const all = (plan?.order ?? []).flatMap((id) => plan!.records.get(id)!.orders).filter((o) => makes(plan!.byId.get(o.itemId)!))
+  const due = all.filter((o) => o.orderBy <= t)
+  const next = all.filter((o) => o.orderBy > t).sort((a, b) => a.orderBy.localeCompare(b.orderBy))[0]
   return (
     <Card className="mb-4" title="Suggested work orders"
-      actions={<Link to="/replenishment" className="text-xs font-medium text-gold-800 hover:underline">Reorder point and EOQ math</Link>}>
-      <ErrorNote error={q.error} />
-      {due.length === 0 ? (
-        <p className="text-sm text-zinc-600">Nothing we make is at its reorder point today.{next && ` Next: ${next.name} on ${date(next.order_by)}.`}</p>
+      actions={<Link to="/mrp" className="text-xs font-medium text-gold-800 hover:underline">MRP</Link>}>
+      <ErrorNote error={error} />
+      {isLoading ? <Spinner /> : due.length === 0 ? (
+        <p className="text-sm text-zinc-600">Nothing to start today.{next && ` Next: ${plan!.byId.get(next.itemId)!.name} on ${date(next.orderBy)}.`}</p>
       ) : (
         <>
-          <p className="mb-3 text-xs text-zinc-600">On hand + on order is at or below the reorder point, so make the EOQ.</p>
-          <ul className="grid gap-x-6 gap-y-3 text-sm md:grid-cols-2">{due.map((r) => <MakeRow key={r.item_id} r={r} />)}</ul>
+          <p className="mb-3 text-xs text-zinc-600">MRP planned orders due to start now: the master schedule (forecast or sales orders, whichever is greater) netted against on hand and open work orders.</p>
+          <ul className="grid gap-x-6 gap-y-3 text-sm md:grid-cols-2">{due.map((o) => <MakeRow key={`${o.itemId}-${o.week}`} o={o} name={plan!.byId.get(o.itemId)!.name} uom={plan!.byId.get(o.itemId)!.uom} />)}</ul>
         </>
       )}
     </Card>
   )
 }
 
-function MakeRow({ r }: { r: Reorder }) {
+function MakeRow({ o, name, uom }: { o: PlannedOrder; name: string; uom: string }) {
   const qc = useQueryClient()
   const toast = useToast()
   const { data: locations } = useLocations()
   const [busy, setBusy] = useState(false)
-  const n = Number(r.eoq)
   async function make() {
     setBusy(true)
     try {
-      const id = await rpc<number>('create_production_order', { p_item_id: r.item_id, p_qty: n, p_location_id: locations?.find((l) => l.kind === 'warehouse')?.id, p_due_date: addDays(today(), r.lead_days), p_note: 'Suggested: at the reorder point' })
+      const id = await rpc<number>('create_production_order', { p_item_id: o.itemId, p_qty: o.qty, p_location_id: locations?.find((l) => l.kind === 'warehouse')?.id, p_due_date: o.needDate, p_note: 'Planned by MRP' })
       await qc.invalidateQueries()
-      toast(`${docNo('production', id)} created: make ${qty(n)} ${r.name}`)
+      toast(`${docNo('production', id)} created: make ${qty(o.qty, uom)} ${name} by ${date(o.needDate)}`)
     } catch (e) { toast(e instanceof Error ? e.message : 'Could not create the work order', 'error') } finally { setBusy(false) }
   }
   return (
     <li className="flex items-center justify-between gap-2">
-      <span><span className="font-medium">{r.name}</span><span className="block text-xs text-zinc-600">Make {qty(n, r.uom)} in the kitchen</span></span>
+      <span><span className="font-medium">{name}</span><span className="block text-xs text-zinc-600">Make {qty(o.qty, uom)} · needed {date(o.needDate)}{o.pastDue ? ' · past due' : ''}</span></span>
       <Button size="sm" className="shrink-0 whitespace-nowrap" busy={busy} onClick={make}><Factory className="size-3.5" />Create work order</Button>
     </li>
   )

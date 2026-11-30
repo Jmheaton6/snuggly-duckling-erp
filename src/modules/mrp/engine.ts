@@ -7,6 +7,10 @@
 //
 // Items are planned top-down by BOM level (low-level code), so a parent's planned order
 // releases become its children's gross requirements (dependent demand).
+//
+// Master production schedule (items we make or pack): independent demand each week is the
+// GREATER of the forecast and the customer orders due that week (orders inside the forecast don't
+// add to it). Gross requirements = that + dependent demand from parents and planned work orders.
 
 export type MrpItem = {
   id: number; sku: string; name: string; kind: string; uom: string
@@ -18,7 +22,8 @@ export type MrpItem = {
 }
 export type MrpBom = { parent_id: number; component_id: number; qty_per: number }
 // Something dated that adds to gross requirements or scheduled receipts, with where it came from.
-export type Peg = { itemId: number; qty: number; date: string; label: string; detail?: string; late?: boolean }
+// kind 'order' = a customer order (independent demand, compared with the forecast); anything else is dependent.
+export type Peg = { itemId: number; qty: number; date: string; label: string; detail?: string; late?: boolean; kind?: 'order' }
 
 export type Bucket = { start: string; end: string }
 export type PlannedOrder = {
@@ -29,6 +34,8 @@ export type PlannedOrder = {
 export type MrpRecord = {
   item: MrpItem; level: number
   gross: number[]; scheduled: number[]; projected: number[]; net: number[]; receipts: number[]; releases: number[]
+  forecast: number[] | null                     // MPS forecast per week (items we make or pack), else null
+  customer: number[]                            // customer orders per week (independent demand)
   grossPegs: Peg[][]; scheduledPegs: Peg[][]
   orders: PlannedOrder[]
   beyond: number                               // gross requirements dated after the horizon
@@ -39,10 +46,11 @@ export const addDays = (d: string, n: number) => new Date(Date.parse(d + 'T12:00
 const dow = (d: string) => new Date(d + 'T12:00:00Z').getUTCDay()
 export const mondayOf = (d: string) => addDays(d, -((dow(d) + 6) % 7))
 
-export function lotSize(net: number, item: Pick<MrpItem, 'lotRule' | 'lotQty'>) {
+export function lotSize(net: number, item: Pick<MrpItem, 'lotRule' | 'lotQty' | 'uom'>) {
   if (net <= 0) return 0
   if (item.lotRule === 'FOQ' && item.lotQty) return r3(Math.ceil(r3(net / item.lotQty)) * item.lotQty)
-  return r3(net)
+  // Lot for lot orders the net requirement, in whole units unless the item is sold by weight.
+  return item.uom === 'lb' ? r3(net) : Math.ceil(r3(net))
 }
 
 // Order-by date: need date minus lead time. Stores are closed Sundays, so a Sunday backs up to Saturday.
@@ -65,11 +73,12 @@ export function bomLevels(itemIds: number[], boms: MrpBom[]) {
   return level
 }
 
-export function runMrp({ items, boms, demand, receipts, today, weeks }: {
+export function runMrp({ items, boms, demand, receipts, today, weeks, forecast }: {
   items: MrpItem[]; boms: MrpBom[]
-  demand: Peg[]        // independent demand (open sales orders) and planned work-order material
+  demand: Peg[]        // independent demand (open sales orders, kind 'order') and planned work-order material
   receipts: Peg[]      // open purchase orders and work orders
   today: string; weeks: number
+  forecast?: Map<number, number[]>   // MPS forecast per item per week
 }) {
   const first = mondayOf(today)
   const buckets: Bucket[] = Array.from({ length: weeks }, (_, k) => ({ start: addDays(first, 7 * k), end: addDays(first, 7 * k + 6) }))
@@ -88,13 +97,19 @@ export function runMrp({ items, boms, demand, receipts, today, weeks }: {
     const rec: MrpRecord = {
       item, level: level.get(item.id)!,
       gross: zero(), scheduled: zero(), projected: zero(), net: zero(), receipts: zero(), releases: zero(),
+      forecast: forecast?.get(item.id)?.slice(0, weeks) ?? null, customer: zero(),
       grossPegs: buckets.map(() => []), scheduledPegs: buckets.map(() => []), orders: [], beyond: 0,
     }
+    const dependent = zero()
     for (const p of pending.get(item.id) ?? []) {
       if (p.date > horizonEnd) { rec.beyond = r3(rec.beyond + p.qty); continue }
       const w = weekOf(p.date)
-      rec.gross[w] = r3(rec.gross[w] + p.qty); rec.grossPegs[w].push(p)
+      if (p.kind === 'order') rec.customer[w] = r3(rec.customer[w] + p.qty)
+      else dependent[w] = r3(dependent[w] + p.qty)
+      rec.grossPegs[w].push(p)
     }
+    // MPS: the greater of forecast and customer orders, plus dependent demand.
+    for (let w = 0; w < weeks; w++) rec.gross[w] = r3(Math.max(rec.forecast?.[w] ?? 0, rec.customer[w]) + dependent[w])
     for (const p of receipts.filter((r) => r.itemId === item.id)) {
       if (p.date > horizonEnd) continue
       const w = weekOf(p.date)

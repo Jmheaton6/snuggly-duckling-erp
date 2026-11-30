@@ -24,8 +24,9 @@ export function ReplenishmentPage() {
   const [picked, setPicked] = useState<number | null>(null)
   if (q.isLoading) return <Spinner />
   const all = (q.data ?? []).map((r) => Object.fromEntries(Object.entries(r).map(([k, v]) => [k, typeof v === 'string' && /^-?\d+(\.\d+)?$/.test(v) ? Number(v) : v])) as Rep)
-  // Ingredients and packaging are dependent demand: MRP plans them, so the reorder point doesn't suggest them.
-  const byMrp = (r: Rep) => r.kind === 'component'
+  // Only resale items use the reorder point. Things we make and the ingredients and packaging that go
+  // into them are planned by MRP (master schedule + dependent demand), so no suggestion here.
+  const byMrp = (r: Rep) => r.kind !== 'resale'
   const suggest = (r: Rep) => (byMrp(r) ? 0 : mode === 'rop' ? (r.below_rop ? r.eoq ?? 0 : 0) : r.periodic_qty)
   const soon = addDays(today(), 7)
   const inFilter = (r: Rep) => filter === 'all' ? true
@@ -100,8 +101,8 @@ export function ReplenishmentPage() {
 
       <p className="mb-4 text-sm text-zinc-700">
         This page shows the math; nothing is ordered here. Place orders on <Link to="/purchasing" className="font-medium text-gold-800 hover:underline">Purchase Orders</Link> (suggested POs and the order calendar)
-        {' '}and <Link to="/production" className="font-medium text-gold-800 hover:underline">Production</Link> (suggested work orders for what we make).
-        {' '}Ingredients and packaging are planned by <Link to="/mrp" className="font-medium text-gold-800 hover:underline">MRP</Link> (dependent demand), so they show the math here but no suggestion.
+        {' '}and <Link to="/production" className="font-medium text-gold-800 hover:underline">Production</Link> (suggested work orders).
+        {' '}The reorder point plans resale items; what we make and its ingredients and packaging are planned by <Link to="/mrp" className="font-medium text-gold-800 hover:underline">MRP</Link>, so they show the math here but no suggestion.
       </p>
       <DataTable rows={rows} columns={columns} rowKey={(r) => r.item_id} onRowClick={(r) => setPicked(r.item_id)} dense noun="items"
         empty={mode === 'rop' ? 'Nothing is at or below its reorder point. Try "Order within 7 days" or "All items".' : 'Every item is at or above its order-up-to level.'} />

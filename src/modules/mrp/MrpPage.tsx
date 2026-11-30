@@ -9,7 +9,7 @@ import { Badge, Button, Card, ErrorNote, Field, Input, Kpi, MathNote, Modal, Pag
 import { lotSize, type Bucket, type MrpItem, type MrpRecord, type Peg, type PlannedOrder } from './engine'
 import { makes, useMrpPlan, type Plan } from './useMrpPlan'
 
-type Row = 'gross' | 'scheduled' | 'projected' | 'net' | 'receipts' | 'releases'
+type Row = 'forecast' | 'customer' | 'gross' | 'scheduled' | 'projected' | 'net' | 'receipts' | 'releases'
 const ROWS: [Row, string][] = [
   ['gross', 'Gross requirements'], ['scheduled', 'Scheduled receipts'], ['projected', 'Projected on hand'],
   ['net', 'Net requirements'], ['receipts', 'Planned order receipts'], ['releases', 'Planned order releases'],
@@ -36,7 +36,7 @@ export function MrpPage() {
   return (
     <>
       <PageHeader title="Material requirements planning"
-        description="Confirmed sales orders drive the plan. Each item is netted against on-hand and open orders, sized by its lot rule, and offset by its lead time; parents' planned order releases become their components' gross requirements, one BOM level at a time."
+        description="The master schedule drives the plan: for each item we make or pack, the forecast or its sales orders, whichever is greater. Each item is netted against on-hand and open orders, sized by its lot rule, and offset by its lead time; parents' planned order releases become their components' gross requirements, one BOM level at a time."
         actions={
           <Field label="Horizon" className="w-36">
             <Select value={weeks} onChange={(e) => setWeeks(Number(e.target.value))}>
@@ -48,7 +48,7 @@ export function MrpPage() {
       <div className="mb-4 grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
         <Kpi label="Planned orders" value={orders.length} sub={`${orders.filter((o) => !makes(plan.byId.get(o.itemId)!)).length} to buy · ${orders.filter((o) => makes(plan.byId.get(o.itemId)!)).length} to make`} />
         <Kpi label="Past due" value={pastDue} tone={pastDue ? 'bad' : 'good'} sub={pastDue ? 'Order-by date already passed: release today' : 'Every order can still be placed on time'} />
-        <Kpi label="Open sales orders in the plan" value={plan.soCount} sub="Independent demand (the MPS)" />
+        <Kpi label="Master schedule (MPS)" value={`${plan.rates.size} items`} sub={`Made items and boxes: forecast or the ${plan.soCount} open sales orders, whichever is greater`} />
         <Kpi label="Week 1" value={`${short(plan.buckets[0].start)} – ${short(plan.buckets[0].end)}`} sub="Overdue demand and late receipts count in week 1" />
       </div>
 
@@ -190,11 +190,12 @@ function RecordCard({ rec, plan, onOpen }: { rec: MrpRecord; plan: Plan; onOpen:
             </HeaderRow>
           </thead>
           <tbody>
-            {ROWS.map(([row, label]) => (
-              <tr key={row} className={row === 'releases' ? 'bg-gold-50' : ''}>
-                <th className="border-b border-r border-zinc-200 px-3 py-2 text-left font-medium">{label}</th>
+            {/* Items we make or pack start with their master schedule: forecast and customer orders. */}
+            {([...(rec.forecast ? [['forecast', 'Forecast (MPS)'], ['customer', 'Customer orders']] : []), ...ROWS] as [Row, string][]).map(([row, label]) => (
+              <tr key={row} className={row === 'releases' ? 'bg-gold-50' : row === 'forecast' || row === 'customer' ? 'text-zinc-600' : ''}>
+                <th className={`border-b border-r border-zinc-200 px-3 py-2 text-left ${row === 'forecast' || row === 'customer' ? 'font-normal' : 'font-medium'}`}>{label}</th>
                 <td className="num border-b border-r border-zinc-200 px-2 py-2 text-center text-zinc-700">{row === 'projected' ? qty(item.onHand) : ''}</td>
-                {rec[row].map((v, w) => {
+                {(rec[row] ?? []).map((v, w) => {
                   const show = row === 'projected' || v !== 0
                   const late = row === 'releases' && v > 0 && w === 0 && rec.orders.some((o) => o.pastDue)
                   const on = active?.row === row && active.w === w
@@ -215,7 +216,7 @@ function RecordCard({ rec, plan, onOpen }: { rec: MrpRecord; plan: Plan; onOpen:
 
       <div className="grid gap-4 p-4 lg:grid-cols-[1fr_320px]">
         <div>
-          {active ? <CellMath rec={rec} row={active.row} w={active.w} buckets={plan.buckets} />
+          {active ? <CellMath rec={rec} row={active.row} w={active.w} buckets={plan.buckets} rate={plan.rates.get(item.id)?.per_open_day} days={plan.openDays[active.w]} />
             : <p className="text-sm text-zinc-600">Click any number in the record to see how it was calculated.</p>}
           {rec.beyond > 0 && <p className="mt-3 text-xs text-zinc-600">{qty(rec.beyond, item.uom)} more is required after week {plan.buckets.length}; widen the horizon to plan it.</p>}
         </div>
@@ -261,7 +262,7 @@ function Structure({ title, links, onOpen }: { title: string; links: { id: numbe
   )
 }
 
-function CellMath({ rec, row, w, buckets }: { rec: MrpRecord; row: Row; w: number; buckets: Bucket[] }) {
+function CellMath({ rec, row, w, buckets, rate, days }: { rec: MrpRecord; row: Row; w: number; buckets: Bucket[]; rate?: number; days: number }) {
   const u = rec.item.uom
   const q = (n: number) => qty(n, u)
   const prior = w === 0 ? rec.item.onHand : rec.projected[w - 1]
@@ -271,6 +272,27 @@ function CellMath({ rec, row, w, buckets }: { rec: MrpRecord; row: Row; w: numbe
     ? pegs.map((p, i) => [`${i + 1}. ${p.label}`, <>{q(p.qty)} <span className={`font-normal ${p.late ? 'text-red-700' : 'text-blue-700'}`}>· {p.detail ?? date(p.date)}</span></>])
     : [['Nothing dated this week', q(0)]]
 
+  const fc = rec.forecast?.[w] ?? 0
+  if (row === 'forecast') return (
+    <MathNote title={`Forecast (MPS) · ${week}`} lines={[
+      ['Formula', 'units sold per open day × open days this week (stores closed Sundays)'],
+      ['Sold per open day', `${rate ?? 0} (last 180 days, direct sales only)`],
+      ['Open days this week', `${days}${w === 0 ? ' (from today)' : ''}`],
+      ['= Forecast', `${rate ?? 0} × ${days} = ${q(fc)}`],
+    ]} />
+  )
+  const orderPegs = rec.grossPegs[w].filter((p) => p.kind === 'order'), depPegs = rec.grossPegs[w].filter((p) => p.kind !== 'order')
+  if (row === 'customer') return <MathNote title={`Customer orders · ${week}`} lines={[...pegLines(orderPegs), ['Total', q(rec.customer[w])]]} />
+  if (row === 'gross' && rec.forecast) {
+    const dep = depPegs.reduce((t, p) => t + p.qty, 0)
+    return (
+      <MathNote title={`Gross requirements · ${week}`} lines={[
+        ['Master schedule', `the greater of forecast ${q(fc)} and customer orders ${q(rec.customer[w])} = ${q(Math.max(fc, rec.customer[w]))}`],
+        ...(depPegs.length ? [['+ Needed by parents', ''] as [string, ReactNode], ...pegLines(depPegs)] : []),
+        ['= Gross requirements', `${q(Math.max(fc, rec.customer[w]))}${dep ? ` + ${q(dep)}` : ''} = ${q(rec.gross[w])}`],
+      ]} />
+    )
+  }
   if (row === 'gross') return <MathNote title={`Gross requirements · ${week}`} lines={[...pegLines(rec.grossPegs[w]), ['Total', q(rec.gross[w])]]} />
   if (row === 'scheduled') return <MathNote title={`Scheduled receipts (open orders) · ${week}`} lines={[...pegLines(rec.scheduledPegs[w]), ['Total', q(rec.scheduled[w])]]} />
   if (row === 'projected') return (
@@ -292,7 +314,7 @@ function CellMath({ rec, row, w, buckets }: { rec: MrpRecord; row: Row; w: numbe
     return (
       <MathNote title={`Planned order receipts · ${week}`} lines={[
         ['Net requirement', q(rec.net[w])],
-        ['Lot rule', i.lotRule === 'FOQ' ? `FOQ ${q(i.lotQty!)}: order whole lots of ${q(i.lotQty!)}` : 'Lot for lot: order exactly the net requirement'],
+        ['Lot rule', i.lotRule === 'FOQ' ? `FOQ ${q(i.lotQty!)}: order whole lots of ${q(i.lotQty!)}` : i.uom === 'lb' ? 'Lot for lot: order exactly the net requirement' : 'Lot for lot: the net requirement, rounded up to whole units'],
         ['= Planned order receipt', i.lotRule === 'FOQ' && rec.net[w] > 0
           ? `⌈${q(rec.net[w])} ÷ ${q(i.lotQty!)}⌉ × ${q(i.lotQty!)} = ${q(lotSize(rec.net[w], i))}` : q(rec.receipts[w])],
         ...(rec.receipts[w] > rec.net[w] ? [['Extra carried forward', `${q(rec.receipts[w] - rec.net[w])} stays in projected on hand`] as [string, ReactNode]] : []),
