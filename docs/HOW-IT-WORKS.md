@@ -34,9 +34,11 @@ The interactive version is the **System Map** artifact; this file is the same fa
   2. **Stock ledger:** each item and location, on hand before → after, cost, and average cost before → after.
   3. **Books:** the journal lines, a balanced check, and the effect on profit, cash, inventory, money owed to suppliers, and sales tax owed.
   4. **Ripples:** MRP's new starting on hand, reorder status, backorders, supplier bills and scorecard, and which screens updated.
-- **Lives:** Ripple view → `recent_activity`, `ripple`. Every stock-ledger row now records `qty_after`, `avg_cost_before` and `avg_cost_after` (set by the costing trigger).
+- **Lives:** Ripple view → `find_activity`, `ripple`. Every stock-ledger row now records `qty_after`, `avg_cost_before` and `avg_cost_after` (set by the costing trigger).
 - **Demo:** put Ripple view on the screen, then ring a sale or scan-receive a PO on another device. It appears within about a second. "See the ripple" on any receipt jumps to that sale.
 - **If Wright asks** "how do you know the numbers are consistent?": the same database step writes the document, the ledger and the journal. Debits always equal credits, and on hand is the running total of the ledger.
+- **Finding any transaction (Nov 30):** the Activity list has a search box and filters (`find_activity`, migration 0020). Type a document number to search all history: **S-17164** (sale), **SO-** (sales order, plus the sale that fulfilled it), **PO-** (the PO and its receipts), **WO-**, **R-**, **TR-**; a bare number matches any type. Without a number, pick a type (Sales, Returns, PO receipts, Production, Transfers, Stock adjustments, Supplier payments…) and a period (today, 7, 45, 365 days, all time); it shows the newest 100. "See the ripple" on a receipt opens that sale however old.
+- **If Wright asks** "show me the books for one sale": type its receipt number in Ripple view. The Document box has subtotal, discounts, tax, total and cost of goods; the Books section has the balanced journal entry and its effect on profit, cash and inventory.
 
 ---
 
