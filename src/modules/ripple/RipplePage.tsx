@@ -160,8 +160,8 @@ function Ripple({ a }: { a: Activity }) {
   }
   for (const x of rep.data ?? []) {
     effects.push(x.below_rop
-      ? <><Badge tone="red">Reorder</Badge> <b>{x.name}</b>: {qty(Number(x.position), x.uom)} on hand + on order is at or below the reorder point ({qty(Number(x.rop), x.uom)}). Order {qty(Number(x.eoq), x.uom)} (EOQ) today.</>
-      : <><b>{x.name}</b>: {qty(Number(x.position), x.uom)} on hand + on order vs reorder point {qty(Number(x.rop), x.uom)}; reorder by {date(x.order_by)}.</>)
+      ? <><Badge tone="red">Reorder</Badge> <b>{x.name}</b>: inventory position {qty(Number(x.position), x.uom)} (on hand + on order − committed) is at or below the reorder point ({qty(Number(x.rop), x.uom)}). Order {qty(Number(x.eoq), x.uom)} (EOQ) today.</>
+      : <><b>{x.name}</b>: inventory position {qty(Number(x.position), x.uom)} vs reorder point {qty(Number(x.rop), x.uom)}; reorder by {date(x.order_by)}.</>)
   }
   for (const b of bo.data ?? []) {
     const x = rep.data?.find((y) => y.item_id === b.item_id)

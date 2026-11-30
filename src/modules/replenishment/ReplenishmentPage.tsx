@@ -11,7 +11,7 @@ type Rep = {
   item_id: number; sku: string; name: string; kind: string; uom: string; supplier_id: number | null; supplier_name: string | null
   avg_cost: number; lead_days: number; n_days: number; avg_daily: number; sd_daily: number; annual_demand: number; holding_cost: number
   z: number; ordering_cost: number; h_pct: number; review_days: number
-  on_hand: number; on_order: number; position: number; safety_stock: number; rop: number; eoq: number | null
+  on_hand: number; on_order: number; committed: number; position: number; safety_stock: number; rop: number; eoq: number | null
   order_up_to: number; periodic_qty: number; below_rop: boolean; order_by: string | null
 }
 type Mode = 'rop' | 'periodic'
@@ -40,7 +40,7 @@ export function ReplenishmentPage() {
     { key: 'name', header: 'Item', render: (r) => <span className="font-medium">{r.name}<span className="block text-xs font-normal text-zinc-600">{r.sku} · {r.kind === 'made' ? 'Made in-house' : r.supplier_name}</span></span> },
     { key: 'avg_daily', header: 'Avg use / day', align: 'right', render: (r) => qty(r.avg_daily, r.uom) },
     { key: 'lead_days', header: 'Lead time', align: 'right', render: (r) => `${r.lead_days} ${r.lead_days === 1 ? 'day' : 'days'}` },
-    { key: 'position', header: 'On hand + on order', align: 'right', render: (r) => <span>{qty(r.position, r.uom)}<span className="block text-xs text-zinc-600">{qty(r.on_hand)} + {qty(r.on_order)}</span></span> },
+    { key: 'position', header: 'Inventory position', align: 'right', render: (r) => <span>{qty(r.position, r.uom)}<span className="block whitespace-nowrap text-xs text-zinc-600">{qty(r.on_hand)} + {qty(r.on_order)}{Number(r.committed) ? ` − ${qty(r.committed)}` : ''}</span></span> },
     ...(mode === 'rop' ? [
       { key: 'rop', header: 'Reorder point', align: 'right', render: (r: Rep) => <span className={r.below_rop ? 'font-semibold text-red-700' : ''}>{qty(r.rop, r.uom)}</span> },
       { key: 'eoq', header: 'EOQ', align: 'right', render: (r: Rep) => qty(r.eoq, r.uom) },
@@ -80,10 +80,10 @@ export function ReplenishmentPage() {
             {mode === 'rop' ? <>
               <span><b className="font-medium">Reorder point</b> = d̄ × L + z × σ × √L</span>
               <span><b className="font-medium">EOQ</b> = √(2 × D × S ÷ H)</span>
-              <span>Order when on hand + on order ≤ reorder point</span>
+              <span>Order when inventory position (on hand + on order − committed) ≤ reorder point</span>
             </> : <>
               <span><b className="font-medium">Order-up-to</b> = d̄ × (R + L) + z × σ × √(R + L)</span>
-              <span><b className="font-medium">Order</b> = order-up-to − (on hand + on order)</span>
+              <span><b className="font-medium">Order</b> = order-up-to − inventory position</span>
             </>}
           </div>
           <div className="flex flex-wrap gap-x-5 gap-y-1">
@@ -126,7 +126,7 @@ function ItemMath({ r, mode }: { r: Rep; mode: Mode }) {
         ['Lead-time demand', `${f(r.avg_daily, 3)} × ${r.lead_days} = ${f(r.avg_daily * r.lead_days, 1)}`],
         ['Safety stock', `${r.z} × ${f(r.sd_daily, 3)} × √${r.lead_days} = ${f(r.safety_stock, 1)}`],
         ['Reorder point', <b key="rop">{f(r.rop, 1)}</b>],
-        ['On hand + on order', `${f(r.on_hand)} + ${f(r.on_order)} = ${f(r.position)}`],
+        ['Inventory position', `on hand ${f(r.on_hand)} + on order ${f(r.on_order)} − committed to open orders ${f(r.committed)} = ${f(r.position)}`],
         ['Status', r.below_rop ? 'At or below the reorder point: order now' : `Above it; at ${f(r.avg_daily, 1)}/day it hits the reorder point by ${date(r.order_by)}`],
       ]} />
       <MathNote title="EOQ = √(2 × D × S ÷ H)" lines={[

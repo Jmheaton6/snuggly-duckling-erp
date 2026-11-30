@@ -10,7 +10,7 @@ import { DataTable, type Column } from '../../components/DataTable'
 import { Badge, Button, Card, ErrorNote, Field, Input, Spinner, PageHeader, cx } from '../../components/ui'
 
 // Chart series from the Graphite and gold design system (chart-series-1, chart-series-2), same as the dashboard.
-const SERIES = ['#52525b', '#eab308']
+const SERIES = ['#52525b', '#eab308', '#a1a1aa']
 const TABS = [['sales', 'Sales by day / week'], ['top', 'Top sellers'], ['low', 'Low stock'], ['locations', 'Inventory by location'], ['suppliers', 'Supplier performance']] as const
 type Tab = (typeof TABS)[number][0]
 const mondayOf = (d: string) => addDays(d, -((new Date(d + 'T12:00:00Z').getUTCDay() + 6) % 7))
@@ -56,7 +56,9 @@ function SalesReport({ from, to }: { from: string; to: string }) {
     queryFn: () => must(supabase.from('v_daily_sales').select('*').gte('day', from).lte('day', to).order('day')) as Promise<DailySales[]>,
   })
   if (q.isLoading) return <Spinner />
-  const stores = (locations ?? []).filter((l) => l.kind === 'store')
+  // Every location with sales in the range (mostly the two stores; a few orders are rung up at the
+  // warehouse), so the columns and bars always add up to the total.
+  const stores = (locations ?? []).filter((l) => (q.data ?? []).some((r) => r.location_id === l.id && Number(r.net_sales) !== 0))
   const key = (d: string) => (by === 'week' ? mondayOf(d) : d)
   const buckets = [...new Set((q.data ?? []).map((r) => key(r.day)))].sort()
   const rows = buckets.map((b) => {
@@ -79,7 +81,7 @@ function SalesReport({ from, to }: { from: string; to: string }) {
   return (
     <div className="space-y-4">
       <ErrorNote error={q.error} />
-      <Card title={`Net sales by store · ${money0(total)}`} actions={
+      <Card title={`Net sales by location · ${money0(total)}`} actions={
         <div className="inline-flex rounded-md border border-zinc-300 p-0.5 text-sm">
           {(['day', 'week'] as const).map((b) => <button key={b} onClick={() => setBy(b)} className={cx('rounded px-3 py-1', by === b ? 'bg-zinc-900 font-medium text-white' : 'text-zinc-700')}>By {b}</button>)}
         </div>}>
