@@ -134,8 +134,8 @@ const foundPo = await q(`select ref_type from find_activity('purchase_order', ${
 check(foundSale.length === 1 && foundPo.some((r) => r.ref_type === 'purchase_order') && foundPo.some((r) => r.ref_type === 'po_receipt'), `find_activity: S-${anySale.id} found; PO-${anyPo.po_id} found with its receipts`)
 
 // Role enforcement inside the business functions (as the API would call them).
-await db.exec(`insert into auth.users values ('00000000-0000-0000-0000-00000000000c', 'c@x'), ('00000000-0000-0000-0000-00000000000e', 'e@x');
-  insert into profiles (id, full_name, role) values ('00000000-0000-0000-0000-00000000000c', 'Cashier', 'cashier');
+await db.exec(`insert into auth.users values ('00000000-0000-0000-0000-00000000000c', 'c@x'), ('00000000-0000-0000-0000-00000000000e', 'e@x'), ('00000000-0000-0000-0000-00000000000a', 'w@x');
+  insert into profiles (id, full_name, role) values ('00000000-0000-0000-0000-00000000000c', 'Cashier', 'cashier'), ('00000000-0000-0000-0000-00000000000a', 'Warehouse', 'warehouse');
   insert into profiles (id, full_name, role, customer_id) values ('00000000-0000-0000-0000-00000000000e', 'Emma', 'customer', 7)`)
 const as = async (sub: string, sql: string) => {
   await db.exec(`select set_config('request.jwt.claim.role', 'authenticated', false), set_config('request.jwt.claim.sub', '${sub}', false)`)
@@ -143,8 +143,9 @@ const as = async (sub: string, sql: string) => {
     await db.exec(`select set_config('request.jwt.claim.role', '', false), set_config('request.jwt.claim.sub', '', false)`)
   }
 }
-const CASHIER = '00000000-0000-0000-0000-00000000000c', EMMA = '00000000-0000-0000-0000-00000000000e'
+const CASHIER = '00000000-0000-0000-0000-00000000000c', EMMA = '00000000-0000-0000-0000-00000000000e', WAREHOUSE = '00000000-0000-0000-0000-00000000000a'
 check((await as(CASHIER, `select post_sale(1, '[{"item_id":6,"qty":1}]')`)) === 'allowed', 'cashier can ring a sale')
+check((await as(WAREHOUSE, `select post_sale(1, '[{"item_id":6,"qty":1}]')`)).includes('not allowed'), 'warehouse cannot ring a POS sale (only hand over pickup orders)')
 check((await as(CASHIER, `select post_sale(1, '[{"item_id":6,"qty":1,"discount":10}]')`)).includes("can't be more than the line"), 'a line discount bigger than the line is refused')
 check((await as(CASHIER, `select create_purchase_order(3, 3, '[{"item_id":6,"qty":24}]')`)).includes('not allowed'), 'cashier cannot create purchase orders')
 check((await as(EMMA, `select post_sale(1, '[{"item_id":6,"qty":1}]')`)).includes('not allowed'), 'customer cannot ring sales')

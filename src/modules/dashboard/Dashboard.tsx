@@ -2,6 +2,7 @@ import { useQuery } from '@tanstack/react-query'
 import { Bar, BarChart, CartesianGrid, Legend, ResponsiveContainer, Tooltip, XAxis, YAxis } from 'recharts'
 import { must, supabase } from '../../lib/supabase'
 import { useItems, useLocations } from '../../lib/queries'
+import { useAuth } from '../../lib/auth'
 import { addDays, date, money, money0, pct, today } from '../../lib/format'
 import type { DailySales } from '../../lib/types'
 import { Card, ErrorNote, Kpi, PageHeader, Spinner } from '../../components/ui'
@@ -17,10 +18,15 @@ const count = async (q: PromiseLike<{ count: number | null; error: { message: st
 
 export function Dashboard() {
   const t = today()
+  // Money (sales, margin, inventory value, what we owe) is for managers; purchasing counts also for the warehouse.
+  const { profile } = useAuth()
+  const manager = profile?.role === 'manager'
+  const buyer = manager || profile?.role === 'warehouse'
   const { data: locations } = useLocations()
   const { data: items } = useItems()
   const sales = useQuery({
     queryKey: ['sales', 'daily', t],
+    enabled: manager,
     queryFn: () => must(supabase.from('v_daily_sales').select('*').gte('day', addDays(t, -62)).order('day')) as Promise<DailySales[]>,
   })
   const pipeline = useQuery({
@@ -28,8 +34,8 @@ export function Dashboard() {
     queryFn: async () => {
       const [openSo, openPo, bills] = await Promise.all([
         count(supabase.from('sales_orders').select('id', { count: 'exact', head: true }).eq('status', 'placed')),
-        count(supabase.from('purchase_orders').select('id', { count: 'exact', head: true }).in('status', ['sent', 'partial'])),
-        must(supabase.from('supplier_bills').select('amount, due_date').is('paid_at', null)) as Promise<{ amount: number; due_date: string }[]>,
+        buyer ? count(supabase.from('purchase_orders').select('id', { count: 'exact', head: true }).in('status', ['sent', 'partial'])) : 0,
+        manager ? must(supabase.from('supplier_bills').select('amount, due_date').is('paid_at', null)) as Promise<{ amount: number; due_date: string }[]> : [],
       ])
       const dueSoon = bills.filter((b) => b.due_date <= addDays(t, 7))
       return { openSo, openPo, owed: bills.reduce((s, b) => s + b.amount, 0), dueSoon: dueSoon.reduce((s, b) => s + b.amount, 0) }
@@ -60,16 +66,18 @@ export function Dashboard() {
       <ErrorNote error={sales.error ?? pipeline.error} />
       {/* Money row, then operations row. Each tile opens the page that explains its number. */}
       <div className="grid grid-cols-2 gap-3 lg:grid-cols-3">
-        <Kpi to="/reports" label="Net sales, last 7 days" value={money0(last7)}
-          sub={openDays7 ? `${money0(last7 / openDays7)} a day across ${openDays7} open days` : undefined} />
-        <Kpi to="/financials" label="Gross margin, 30 days" value={pct(sales30 ? (sales30 - cogs30) / sales30 : null, 1)} sub={`${money0(sales30 - cogs30)} on ${money0(sales30)}`} />
-        <Kpi to="/financials" label="Inventory value (avg cost)" value={money0(invValue)} sub={`${items?.length ?? 0} items, all locations`} />
+        {manager && <>
+          <Kpi to="/reports" label="Net sales, last 7 days" value={money0(last7)}
+            sub={openDays7 ? `${money0(last7 / openDays7)} a day across ${openDays7} open days` : undefined} />
+          <Kpi to="/financials" label="Gross margin, 30 days" value={pct(sales30 ? (sales30 - cogs30) / sales30 : null, 1)} sub={`${money0(sales30 - cogs30)} on ${money0(sales30)}`} />
+          <Kpi to="/financials" label="Inventory value (avg cost)" value={money0(invValue)} sub={`${items?.length ?? 0} items, all locations`} />
+        </>}
         <Kpi to="/sales-orders" label="Open sales orders" value={pipeline.data?.openSo ?? '—'} sub="Placed, waiting for pickup" />
-        <Kpi to="/purchasing" label="Purchase orders in transit" value={pipeline.data?.openPo ?? '—'} sub="Sent or partly received" />
-        <Kpi to="/suppliers" label="Owed to suppliers" value={money0(pipeline.data?.owed)} sub={`${money0(pipeline.data?.dueSoon)} due in the next 7 days`} />
+        {buyer && <Kpi to="/purchasing" label="Purchase orders in transit" value={pipeline.data?.openPo ?? '—'} sub="Sent or partly received" />}
+        {manager && <Kpi to="/suppliers" label="Owed to suppliers" value={money0(pipeline.data?.owed)} sub={`${money0(pipeline.data?.dueSoon)} due in the next 7 days`} />}
       </div>
 
-      <Card title="Net sales by store, last 6 weeks" className="mt-4">
+      {manager && <Card title="Net sales by store, last 6 weeks" className="mt-4">
         <div className="h-72">
           <ResponsiveContainer width="100%" height="100%">
             <BarChart data={chart} margin={{ top: 4, right: 8, bottom: 0, left: 0 }} barCategoryGap={2}>
@@ -86,7 +94,7 @@ export function Dashboard() {
           </ResponsiveContainer>
         </div>
         <p className="mt-2 text-xs text-zinc-600">Gaps are Sundays, when both stores are closed.</p>
-      </Card>
+      </Card>}
     </>
   )
 }

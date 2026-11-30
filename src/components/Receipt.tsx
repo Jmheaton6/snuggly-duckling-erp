@@ -3,6 +3,7 @@ import { useNavigate } from 'react-router-dom'
 import { Printer, Waves } from 'lucide-react'
 import { must, supabase } from '../lib/supabase'
 import { dateTime, docNo, money, qty } from '../lib/format'
+import { useAuth } from '../lib/auth'
 import { Barcode } from './Barcode'
 import { Button, ErrorNote, Modal, Spinner } from './ui'
 
@@ -23,6 +24,7 @@ export function printArea() {
 // Receipt for a posted sale, read back from the database (so it shows what was actually recorded).
 export function ReceiptModal({ saleId, onClose, title = 'Receipt' }: { saleId: number | null; onClose: () => void; title?: string }) {
   const navigate = useNavigate()
+  const { profile } = useAuth()
   const q = useQuery({
     enabled: saleId != null,
     queryKey: ['sales', 'receipt', saleId],
@@ -32,10 +34,11 @@ export function ReceiptModal({ saleId, onClose, title = 'Receipt' }: { saleId: n
   })
   if (saleId == null) return null
   const s = q.data
+  const manager = profile?.role === 'manager'   // the Ripple view shows the books
   return (
     <Modal open onClose={onClose} title={title}
       footer={<>
-        <Button onClick={() => { onClose(); navigate(`/ripple?type=sale&id=${saleId}`) }}><Waves className="size-4" />See the ripple</Button>
+        {manager && <Button onClick={() => { onClose(); navigate(`/ripple?type=sale&id=${saleId}`) }}><Waves className="size-4" />See the ripple</Button>}
         <Button onClick={printArea}><Printer className="size-4" />Print</Button><Button variant="primary" onClick={onClose}>Done</Button>
       </>}>
       <ErrorNote error={q.error} />

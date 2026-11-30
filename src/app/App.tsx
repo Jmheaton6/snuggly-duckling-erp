@@ -1,8 +1,10 @@
+import type { ReactElement } from 'react'
 import { Navigate, Route, Routes } from 'react-router-dom'
 import { useAuth } from '../lib/auth'
 import { isConfigured } from '../lib/supabase'
 import { Spinner, Card, PageHeader } from '../components/ui'
 import { Shell } from './Shell'
+import { ALL_NAV } from './nav'
 import { Login } from './Login'
 import { Dashboard } from '../modules/dashboard/Dashboard'
 import { InventoryPage } from '../modules/inventory/InventoryPage'
@@ -44,29 +46,32 @@ export function App() {
   if (!session) return <Login />
   if (!profile) return <div className="p-8"><Card>This login has no ERP profile yet. Ask the manager to add one.</Card></div>
   if (profile.role === 'customer') return <ShopPage />
+  // A page opens only for the roles its menu item lists; typing the address sends anyone else to the Dashboard.
+  const g = (path: string, page: ReactElement) =>
+    (ALL_NAV.find((n) => n.path === path)?.roles.includes(profile.role) ?? true) ? page : <Navigate to="/" replace />
 
   return (
     <Routes>
       <Route element={<Shell />}>
         <Route index element={<Dashboard />} />
-        <Route path="pos" element={<PosPage />} />
-        <Route path="sales-orders" element={<SalesOrdersPage />} />
-        <Route path="inventory" element={<InventoryPage />} />
-        <Route path="moves" element={<MovesPage />} />
-        <Route path="labels" element={<LabelsPage />} />
-        <Route path="mrp" element={<MrpPage />} />
-        <Route path="purchasing" element={<PurchasingPage />} />
-        <Route path="replenishment" element={<ReplenishmentPage />} />
-        <Route path="production" element={<ProductionPage />} />
-        <Route path="returns" element={<ReturnsPage />} />
-        <Route path="financials" element={<FinancialsPage />} />
-        <Route path="reports" element={<ReportsPage />} />
-        <Route path="ripple" element={<RipplePage />} />
-        <Route path="items" element={<ItemsPage />} />
-        <Route path="suppliers" element={<SuppliersPage />} />
-        <Route path="customers" element={<CustomersPage />} />
-        <Route path="settings" element={<SettingsPage />} />
-        <Route path="about" element={<AboutPage />} />
+        <Route path="pos" element={g('/pos', <PosPage />)} />
+        <Route path="sales-orders" element={g('/sales-orders', <SalesOrdersPage />)} />
+        <Route path="inventory" element={g('/inventory', <InventoryPage />)} />
+        <Route path="moves" element={g('/moves', <MovesPage />)} />
+        <Route path="labels" element={g('/labels', <LabelsPage />)} />
+        <Route path="mrp" element={g('/mrp', <MrpPage />)} />
+        <Route path="purchasing" element={g('/purchasing', <PurchasingPage />)} />
+        <Route path="replenishment" element={g('/replenishment', <ReplenishmentPage />)} />
+        <Route path="production" element={g('/production', <ProductionPage />)} />
+        <Route path="returns" element={g('/returns', <ReturnsPage />)} />
+        <Route path="financials" element={g('/financials', <FinancialsPage />)} />
+        <Route path="reports" element={g('/reports', <ReportsPage />)} />
+        <Route path="ripple" element={g('/ripple', <RipplePage />)} />
+        <Route path="items" element={g('/items', <ItemsPage />)} />
+        <Route path="suppliers" element={g('/suppliers', <SuppliersPage />)} />
+        <Route path="customers" element={g('/customers', <CustomersPage />)} />
+        <Route path="settings" element={g('/settings', <SettingsPage />)} />
+        <Route path="about" element={g('/about', <AboutPage />)} />
         <Route path="*" element={<Navigate to="/" replace />} />
       </Route>
     </Routes>

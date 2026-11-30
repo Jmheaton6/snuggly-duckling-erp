@@ -19,7 +19,8 @@ const ALL: Role[] = ['manager', 'cashier', 'warehouse']
 export const NAV: NavGroup[] = [
   { label: 'Overview', items: [
     { path: '/', label: 'Dashboard', icon: Gauge, roles: ALL },
-    { path: '/ripple', label: 'Ripple view', icon: Waves, roles: ALL },
+    // Shows each transaction's journal entry, so it's for managers like Financials.
+    { path: '/ripple', label: 'Ripple view', icon: Waves, roles: ['manager'] },
   ] },
   { label: 'Sell', items: [
     { path: '/pos', label: 'Point of Sale', icon: ShoppingCart, roles: ['manager', 'cashier'] },
