@@ -113,6 +113,8 @@ function WoDrawer({ wo, all, onOpen, onClose }: { wo: Wo | undefined; all: Wo[];
     return { ...b, comp, need: units * n(b.qty_per), have: comp?.by_location[wo.locations.code] ?? 0 }
   })
   const short = wo.status === 'planned' && lines.some((l) => l.need > l.have)
+  // The most units the components on hand here can cover right now (the scarcest component decides).
+  const canStart = Math.min(units, ...lines.map((l) => Math.floor(l.have / n(l.qty_per) + 1e-9)))
   const steps = ['planned', 'in_progress', 'completed'] as const
   const reached = steps.indexOf(wo.status as (typeof steps)[number])
 
@@ -178,16 +180,16 @@ function WoDrawer({ wo, all, onOpen, onClose }: { wo: Wo | undefined; all: Wo[];
 
       <div className="mt-5 space-y-3">
         <ErrorNote error={error} />
-        {short && <p className="text-sm text-red-700">Not enough components at {wo.locations.name} to start all {qty(units)}. Use the To start column: move stock in, make it first, or order it on Purchase Orders.</p>}
+        {short && <p className="text-sm text-red-700">{canStart > 0 ? `Only enough components at ${wo.locations.name} to start ${qty(canStart)} of ${qty(units)} now.` : `Nothing can start yet: not enough components at ${wo.locations.name}.`} Use the To start column: move stock in, make it first, or order it on Purchase Orders.</p>}
         <div className="flex flex-wrap gap-2">
           {wo.status === 'planned' && <>
-            <Button variant="primary" onClick={() => setStarting(true)}><Play className="size-4" />Start (issue components)</Button>
+            <Button variant="primary" disabled={canStart < 1} onClick={() => setStarting(true)}><Play className="size-4" />{short && canStart > 0 ? `Start ${qty(canStart)} now` : 'Start (issue components)'}</Button>
             <Button variant="ghost" busy={busy === 'cancel'} onClick={cancel}><X className="size-4" />Cancel work order</Button>
           </>}
           {wo.status === 'in_progress' && <Button variant="primary" onClick={() => setCompleting(true)}><Check className="size-4" />Complete</Button>}
         </div>
       </div>
-      {starting && <StartModal wo={wo} onClose={() => setStarting(false)} />}
+      {starting && <StartModal wo={wo} canStart={canStart} onClose={() => setStarting(false)} />}
       {completing && <CompleteModal wo={wo} reasons={reasons.data ?? []} onClose={() => setCompleting(false)} />}
     </Drawer>
   )
@@ -229,10 +231,11 @@ function FixShort({ wo, comp, missing, all, onOpen }: { wo: Wo; comp: ItemOvervi
   return <Link to="/purchasing" className="whitespace-nowrap text-xs font-medium text-gold-800 hover:underline">Suggested on Purchase Orders</Link>
 }
 
-function StartModal({ wo, onClose }: { wo: Wo; onClose: () => void }) {
+function StartModal({ wo, canStart, onClose }: { wo: Wo; canStart: number; onClose: () => void }) {
   const qc = useQueryClient()
   const toast = useToast()
-  const [started, setStarted] = useState(String(n(wo.qty_planned)))
+  const [started, setStarted] = useState(String(canStart))
+  const tooMany = Number(started) > canStart
   const [at, setAt] = useState(nowLocal())
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<unknown>(null)
@@ -247,9 +250,9 @@ function StartModal({ wo, onClose }: { wo: Wo; onClose: () => void }) {
   }
   return (
     <Modal open onClose={onClose} title={`Start ${docNo('production', wo.id)}`}
-      footer={<><Button onClick={onClose}>Cancel</Button><Button variant="primary" busy={busy} disabled={!(Number(started) > 0)} onClick={save}><Play className="size-4" />Start</Button></>}>
+      footer={<><Button onClick={onClose}>Cancel</Button><Button variant="primary" busy={busy} disabled={!(Number(started) > 0) || tooMany} onClick={save}><Play className="size-4" />Start</Button></>}>
       <div className="grid gap-3 sm:grid-cols-2">
-        <Field label="Quantity started" hint={`Planned ${qty(n(wo.qty_planned))}`}><Input type="number" min="1" step="any" value={started} onChange={(e) => setStarted(e.target.value)} /></Field>
+        <Field label="Quantity started" hint={<span className={tooMany ? 'text-red-700' : ''}>Planned {qty(n(wo.qty_planned))}{canStart < n(wo.qty_planned) ? ` · components here cover ${qty(canStart)}` : ''}</span>}><Input type="number" min="1" step="any" value={started} onChange={(e) => setStarted(e.target.value)} /></Field>
         <Field label="Start time" hint="When work actually began"><Input type="datetime-local" value={at} max={nowLocal()} onChange={(e) => setAt(e.target.value)} /></Field>
         <p className="text-sm text-zinc-700 sm:col-span-2">Starting issues each component (quantity started × quantity per unit) out of {wo.locations.name} and moves its cost into Work in Process.</p>
         <div className="sm:col-span-2"><ErrorNote error={error} /></div>
