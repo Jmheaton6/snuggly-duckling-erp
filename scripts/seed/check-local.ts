@@ -143,6 +143,11 @@ const CASHIER = '00000000-0000-0000-0000-00000000000c', EMMA = '00000000-0000-00
 check((await as(CASHIER, `select post_sale(1, '[{"item_id":6,"qty":1}]')`)) === 'allowed', 'cashier can ring a sale')
 check((await as(CASHIER, `select create_purchase_order(3, 3, '[{"item_id":6,"qty":24}]')`)).includes('not allowed'), 'cashier cannot create purchase orders')
 check((await as(EMMA, `select post_sale(1, '[{"item_id":6,"qty":1}]')`)).includes('not allowed'), 'customer cannot ring sales')
+const wrong = await one(`select i.id, i.supplier_id from items i where i.supplier_id is not null and i.supplier_id <> (select min(supplier_id) from items where supplier_id is not null) limit 1`)
+const other = await one(`select min(supplier_id) as id from items where supplier_id is not null`)
+let poErr = 'allowed'
+try { await db.exec(`select create_purchase_order(${other.id}, 3, '[{"item_id":${wrong.id},"qty":5}]', false)`) } catch (e) { poErr = (e as Error).message }
+check(poErr.includes('is not supplied by'), `a PO refuses an item its supplier does not supply (${poErr})`)
 check((await as(EMMA, `select create_sales_order(1, 1, current_date + 1, '[{"item_id":6,"qty":2}]')`)) === 'allowed', 'customer can place a pickup order')
 const emmaOrder = await one(`select customer_id, source from sales_orders order by id desc limit 1`)
 check(Number(emmaOrder.customer_id) === 7 && emmaOrder.source === 'portal', 'portal order is forced onto the customer\'s own account')

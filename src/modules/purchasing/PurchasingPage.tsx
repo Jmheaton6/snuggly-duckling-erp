@@ -412,8 +412,8 @@ export function NewPoModal({ open, onClose, onCreated, initial }: {
   const [busy, setBusy] = useState<'draft' | 'send' | null>(null)
   const [error, setError] = useState<unknown>(null)
   const sup = suppliers?.find((s) => s.id === Number(supplier))
-  const buyable = (items ?? []).filter((i) => i.active && (i.kind === 'resale' || i.kind === 'component'))
-  const fromSupplier = buyable.filter((i) => i.supplier_id === Number(supplier))
+  // Only the items this supplier supplies can go on its PO (the database enforces it too).
+  const fromSupplier = (items ?? []).filter((i) => i.active && (i.kind === 'resale' || i.kind === 'component') && i.supplier_id === Number(supplier))
   const valid = lines.filter((l) => l.item_id && Number(l.qty) > 0)
   const set = (i: number, k: keyof DraftLine, v: string) => setLines((ls) => ls.map((l, j) => (j === i ? { ...l, [k]: v } : l)))
   const loc = location || String(warehouse ?? '')
@@ -441,7 +441,11 @@ export function NewPoModal({ open, onClose, onCreated, initial }: {
       </>}>
       <div className="grid gap-3 sm:grid-cols-3">
         <Field label="Supplier">
-          <Select value={supplier} onChange={(e) => setSupplier(e.target.value)}>
+          <Select value={supplier} onChange={(e) => {
+            const next = (items ?? []).filter((i) => i.supplier_id === Number(e.target.value)).map((i) => String(i.id))
+            setSupplier(e.target.value)
+            setLines((ls) => { const kept = ls.filter((l) => next.includes(l.item_id)); return kept.length ? kept : [{ item_id: '', qty: '' }] })
+          }}>
             <option value="">Choose…</option>
             {(suppliers ?? []).filter((s) => s.active).map((s) => <option key={s.id} value={s.id}>{s.name}</option>)}
           </Select>
@@ -459,14 +463,13 @@ export function NewPoModal({ open, onClose, onCreated, initial }: {
         <thead><tr className="text-left text-xs text-zinc-600"><th className="pb-1">Item</th><th className="w-28 pb-1">Qty</th><th className="pb-1 text-right">Est. cost</th><th className="pb-1 pl-3 text-right">On hand</th><th /></tr></thead>
         <tbody>
           {lines.map((l, i) => {
-            const item = buyable.find((x) => x.id === Number(l.item_id))
+            const item = fromSupplier.find((x) => x.id === Number(l.item_id))
             return (
               <tr key={i}>
                 <td className="py-1 pr-2">
-                  <Select value={l.item_id} onChange={(e) => set(i, 'item_id', e.target.value)}>
-                    <option value="">Choose an item…</option>
-                    {fromSupplier.length > 0 && <optgroup label={`From ${sup?.name}`}>{fromSupplier.map((x) => <option key={x.id} value={x.id}>{x.name}</option>)}</optgroup>}
-                    <optgroup label="Other items">{buyable.filter((x) => x.supplier_id !== Number(supplier)).map((x) => <option key={x.id} value={x.id}>{x.name}</option>)}</optgroup>
+                  <Select value={l.item_id} disabled={!supplier} onChange={(e) => set(i, 'item_id', e.target.value)}>
+                    <option value="">{supplier ? `Choose a ${sup?.name} item…` : 'Choose a supplier first'}</option>
+                    {fromSupplier.map((x) => <option key={x.id} value={x.id}>{x.name}</option>)}
                   </Select>
                 </td>
                 <td className="py-1"><Input type="number" min="0" step="any" value={l.qty} onChange={(e) => set(i, 'qty', e.target.value)} /></td>
