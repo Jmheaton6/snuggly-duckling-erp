@@ -2,11 +2,12 @@ import type { ReactNode } from 'react'
 import { addDays, date, today, weekStart } from '../lib/format'
 import { cx } from './ui'
 
-export type CalendarEvent = { date: string; key: string | number; label: ReactNode; count?: number; tone?: 'red' | 'gold' | 'gray' }
+export type CalendarEvent = { date: string; key: string | number; label: ReactNode; count?: number; tone?: 'red' | 'gold' | 'blue' | 'gray' }
 
 const TONE = {
   red: 'bg-red-50 text-red-800 ring-red-200',
   gold: 'bg-gold-100 text-gold-900 ring-gold-300',
+  blue: 'bg-blue-50 text-blue-800 ring-blue-200',
   gray: 'bg-zinc-100 text-zinc-800 ring-zinc-200',
 }
 const DOW = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat']
@@ -35,7 +36,7 @@ export function CalendarGrid({ from, weeks, events, selected, onSelect }: {
               </span>
               {list.map((e) => (
                 <span key={e.key} className={cx('flex w-full gap-1 rounded px-1.5 py-0.5 text-xs ring-1 ring-inset', TONE[e.tone ?? 'gray'])}>
-                  <span className="min-w-0 flex-1 truncate">{e.label}</span>
+                  <span className="line-clamp-2 min-w-0 flex-1">{e.label}</span>
                   {e.count != null && <span className="num shrink-0 font-semibold">{e.count}</span>}
                 </span>
               ))}

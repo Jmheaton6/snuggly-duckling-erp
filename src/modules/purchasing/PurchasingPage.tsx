@@ -9,6 +9,7 @@ import { useToast } from '../../lib/toast'
 import { DataTable, type Column } from '../../components/DataTable'
 import { printArea } from '../../components/Receipt'
 import { ScanInput } from '../../components/ScanInput'
+import { PoCalendar } from './PoCalendar'
 import { Badge, Button, Drawer, ErrorNote, Field, Input, Modal, PageHeader, Select, Spinner, cx, type Tone } from '../../components/ui'
 
 type PoLine = { id: number; item_id: number; qty_ordered: number; qty_received: number; unit_cost: number; items: { name: string; sku: string; uom: string; barcode: string } }
@@ -37,6 +38,9 @@ const TABS = [
   { key: 'cancelled', label: 'Cancelled', match: (s: Po['status']) => s === 'cancelled' },
   { key: 'all', label: 'All', match: () => true },
 ]
+
+type View = 'list' | 'calendar'
+const segment = (on: boolean) => (on ? 'bg-white font-medium text-zinc-900 shadow-xs' : 'text-zinc-600 hover:text-zinc-900')
 
 const localDay = (ts: string) => new Date(ts).toLocaleDateString('en-CA', { timeZone: 'America/Denver' })
 const daysBetween = (a: string, b: string) => Math.round((Date.parse(b) - Date.parse(a)) / 864e5)
@@ -69,6 +73,8 @@ export function PurchasingPage() {
   const [tab, setTab] = useState('open')
   const [open, setOpen] = useState<number | null>(null)
   const [creating, setCreating] = useState(false)
+  const [view, setView] = useState<View>('list')
+  const [day, setDay] = useState(today())
   const pos = usePurchaseOrders()
   const match = TABS.find((t) => t.key === tab)!.match
   const rows = (pos.data ?? []).filter((p) => match(p.status))
@@ -88,18 +94,25 @@ export function PurchasingPage() {
   return (
     <>
       <PageHeader title="Purchase orders"
-        description="Send an order to a supplier, receive it into a location, then close it. Expected date = date sent + the supplier's quoted lead time, and every receipt is compared against it."
+        description="Order sent → Received → Closed. Expected date = date sent + the supplier's quoted lead time."
         actions={<Button variant="primary" onClick={() => setCreating(true)}><Plus className="size-4" />New purchase order</Button>} />
       <ErrorNote error={pos.error} />
-      <div className="mb-3 flex gap-1 border-b border-zinc-200">
-        {TABS.map((t) => (
+      <div className="mb-3 flex items-end gap-1 border-b border-zinc-200">
+        {view === 'list' && TABS.map((t) => (
           <button key={t.key} onClick={() => setTab(t.key)}
             className={cx('-mb-px border-b-2 px-3 py-2 text-sm', tab === t.key ? 'border-gold-500 font-medium text-zinc-900' : 'border-transparent text-zinc-600 hover:text-zinc-800')}>
             {t.label} <span className="text-xs text-zinc-500">{(pos.data ?? []).filter((p) => t.match(p.status)).length}</span>
           </button>
         ))}
+        <div role="group" aria-label="View" className="mb-1.5 ml-auto inline-flex rounded-md bg-zinc-100 p-0.5 text-sm">
+          {([['list', 'List'], ['calendar', 'Arrivals calendar']] as [View, string][]).map(([v, label]) => (
+            <button key={v} onClick={() => setView(v)} aria-pressed={view === v} className={cx('whitespace-nowrap rounded px-3 py-1.5', segment(view === v))}>{label}</button>
+          ))}
+        </div>
       </div>
-      {pos.isLoading ? <Spinner /> : (
+      {pos.isLoading ? <Spinner /> : view === 'calendar' ? (
+        <PoCalendar pos={pos.data ?? []} day={day} onDay={setDay} onOpenPo={setOpen} />
+      ) : (
         <DataTable rows={rows} columns={columns} rowKey={(p) => p.id} onRowClick={(p) => setOpen(p.id)} search dense searchPlaceholder="Search POs, suppliers…" />
       )}
       {open != null && <PoDrawer po={pos.data?.find((p) => p.id === open)} onClose={() => setOpen(null)} />}
