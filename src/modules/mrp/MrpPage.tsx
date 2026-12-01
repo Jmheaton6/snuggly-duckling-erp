@@ -1,6 +1,6 @@
 import { useState, type ReactNode } from 'react'
 import { useQueryClient } from '@tanstack/react-query'
-import { ArrowRight, Pencil, Send } from 'lucide-react'
+import { ArrowRight, ChevronDown, ChevronRight, Pencil, Send } from 'lucide-react'
 import { must, rpc, supabase } from '../../lib/supabase'
 import { useItems, useLocations, useSuppliers } from '../../lib/queries'
 import { date, docNo, qty } from '../../lib/format'
@@ -8,12 +8,18 @@ import { useToast } from '../../lib/toast'
 import { Badge, Button, Card, ErrorNote, Field, Input, Kpi, MathNote, Modal, PageHeader, Select, Spinner } from '../../components/ui'
 import { lotSize, type Bucket, type MrpItem, type MrpRecord, type Peg, type PlannedOrder } from './engine'
 import { makes, useMrpPlan, type Plan } from './useMrpPlan'
+import { useLinkedId } from '../../lib/links'
 
 type Row = 'forecast' | 'customer' | 'gross' | 'scheduled' | 'projected' | 'net' | 'receipts' | 'releases'
 const ROWS: [Row, string][] = [
   ['gross', 'Gross requirements'], ['scheduled', 'Scheduled receipts'], ['projected', 'Projected on hand'],
   ['net', 'Net requirements'], ['receipts', 'Planned order receipts'], ['releases', 'Planned order releases'],
 ]
+// What each row of the record means, in plain words, shown next to its name.
+const MEANING: Record<Row, string> = {
+  forecast: 'expected sales', customer: 'pickup orders due', gross: 'total needed', scheduled: 'open orders arriving',
+  projected: 'left at week end', net: 'still short', receipts: 'new orders arriving', releases: 'when to place them',
+}
 const short = (d: string) => new Date(d + 'T12:00:00Z').toLocaleDateString('en-US', { timeZone: 'UTC', month: 'short', day: 'numeric' })
 const ltText = (i: MrpItem) => `${i.leadDays} day${i.leadDays === 1 ? '' : 's'} (${i.leadSource === 'production' ? 'production' : i.leadSource === 'item' ? 'item override' : 'supplier quote'})`
 const qText = (i: MrpItem) => (i.lotRule === 'FOQ' ? `FOQ ${qty(i.lotQty, i.uom)}` : 'L4L')
@@ -21,7 +27,7 @@ const qText = (i: MrpItem) => (i.lotRule === 'FOQ' ? `FOQ ${qty(i.lotQty, i.uom)
 export function MrpPage() {
   const [weeks, setWeeks] = useState(6)
   const { plan, isLoading, error } = useMrpPlan(weeks)
-  const [selected, setSelected] = useState<number | null>(null)
+  const [selected, setSelected] = useState<number | null>(useLinkedId())
 
 
   if (isLoading) return <Spinner />
@@ -36,7 +42,7 @@ export function MrpPage() {
   return (
     <>
       <PageHeader title="Material requirements planning"
-        description="The master schedule drives the plan: for each item we make or pack, the forecast or its sales orders, whichever is greater. Each item is netted against on-hand and open orders, sized by its lot rule, and offset by its lead time; parents' planned order releases become their components' gross requirements, one BOM level at a time."
+        description="What to make and buy, and when. MRP starts from what we expect to sell, works down each bill of materials, and suggests the orders that keep every item from running short."
         actions={
           <Field label="Horizon" className="w-36">
             <Select value={weeks} onChange={(e) => setWeeks(Number(e.target.value))}>
@@ -52,15 +58,36 @@ export function MrpPage() {
         <Kpi label="Week 1" value={`${short(plan.buckets[0].start)} – ${short(plan.buckets[0].end)}`} sub="Overdue demand and late receipts count in week 1" />
       </div>
 
-      <PlannedOrders orders={orders} plan={plan} onOpen={open} />
+      <Steps />
 
-      <div id="mrp-record" className="scroll-mt-4">
+      <div id="mrp-record" className="mb-4 scroll-mt-4">
         <RecordCard rec={current} plan={plan} onOpen={open} />
       </div>
+
+      <PlannedOrders orders={orders} plan={plan} onOpen={open} />
     </>
   )
 }
 
+
+// How to read the page: the three steps of MRP, in the order the page shows them.
+function Steps() {
+  const steps: [string, string][] = [
+    ['Master schedule (MPS)', 'For each item we make or pack: the forecast or its customer orders, whichever is greater, week by week.'],
+    ['MRP record', 'The textbook table for one item: what is needed, what is coming, what is left, and what to order. Pick any item; click a number for its math.'],
+    ['Planned orders', 'The bottom row of every record, for all items, by the week to place them. Release one to create the work order or PO.'],
+  ]
+  return (
+    <ol className="mb-4 grid gap-3 lg:grid-cols-3">
+      {steps.map(([t, d], i) => (
+        <li key={t} className="flex gap-3 rounded-lg border border-zinc-200 bg-white p-3">
+          <span className="grid size-6 shrink-0 place-items-center rounded-full bg-gold-500 text-xs font-semibold text-zinc-900">{i + 1}</span>
+          <span className="text-sm"><b className="font-semibold">{t}</b><span className="block text-xs text-zinc-600">{d}</span></span>
+        </li>
+      ))}
+    </ol>
+  )
+}
 
 function PlannedOrders({ orders, plan, onOpen }: { orders: PlannedOrder[]; plan: Plan; onOpen: (id: number) => void }) {
   const qc = useQueryClient()
@@ -88,9 +115,14 @@ function PlannedOrders({ orders, plan, onOpen }: { orders: PlannedOrder[]; plan:
     } finally { setBusy(null) }
   }
 
+  // One group per week, by when to place the order (past due counts in week 1). Week 1 starts open.
+  const [openWeeks, setOpenWeeks] = useState<Set<number>>(new Set([1]))
+  const toggle = (w: number) => setOpenWeeks((cur) => { const n = new Set(cur); if (n.has(w)) n.delete(w); else n.add(w); return n })
+  const groups = plan.buckets.map((b, i) => ({ b, w: i + 1, list: orders.filter((o) => o.releaseWeek === i + 1) })).filter((g) => g.list.length)
+
   return (
-    <Card title="Planned order releases" className="mb-4" padded={false}
-      actions={<span className="text-xs text-zinc-600">Order-by date = need date − lead time</span>}>
+    <Card title="Planned orders" className="mb-4" padded={false}
+      actions={<span className="text-xs text-zinc-600">Grouped by the week to place them · order by = need date − lead time</span>}>
       {orders.length === 0 ? <p className="px-4 py-6 text-sm text-zinc-600">Nothing to order: on-hand and open orders cover every requirement in the horizon.</p> : (
         <div className="overflow-x-auto">
           <table className="w-full text-sm">
@@ -106,33 +138,50 @@ function PlannedOrders({ orders, plan, onOpen }: { orders: PlannedOrder[]; plan:
                 <th className="px-4 py-2" />
               </tr>
             </thead>
-            <tbody className="divide-y divide-zinc-100">
-              {orders.map((o) => {
-                const item = plan.byId.get(o.itemId)!
-                return (
-                  <tr key={`${o.itemId}-${o.week}`} className="hover:bg-zinc-50">
-                    <td className="whitespace-nowrap px-4 py-2">
-                      <span className="num">{date(o.orderBy)}</span>
-                      {o.pastDue ? <span className="ml-2"><Badge tone="red">Past due</Badge></span> : <span className="ml-2 text-xs text-zinc-600">wk {o.releaseWeek}</span>}
-                    </td>
-                    <td className="px-3 py-2">
-                      <button className="text-left font-medium text-zinc-900 hover:underline" onClick={() => onOpen(item.id)}>{item.name}</button>
-                      <span className="ml-1.5 text-xs text-zinc-600">{item.sku}</span>
-                    </td>
-                    <td className="px-3 py-2 text-zinc-700">{plan.level.get(item.id)}</td>
-                    <td className="px-3 py-2 text-zinc-700">{makes(item) ? 'Make (work order)' : `Buy · ${item.supplierName ?? 'no supplier'}`}</td>
-                    <td className="num px-3 py-2 text-right text-zinc-700">{qty(o.net, item.uom)}</td>
-                    <td className="num px-3 py-2 text-right font-semibold">{qty(o.qty, item.uom)}<span className="ml-1 text-xs font-normal text-zinc-600">{qText(item)}</span></td>
-                    <td className="whitespace-nowrap px-3 py-2 text-zinc-700">{date(o.needDate)} <span className="text-xs text-zinc-600">wk {o.week}</span></td>
-                    <td className="px-4 py-2 text-right">
-                      <Button size="sm" busy={busy === `${o.itemId}-${o.week}`} disabled={!makes(item) && !item.supplierId} onClick={() => release(o)}>
-                        <Send className="size-3.5" />{makes(item) ? 'Create work order' : 'Send PO'}
-                      </Button>
+            {groups.map(({ b, w, list }) => {
+              const isOpen = openWeeks.has(w)
+              const make = list.filter((o) => makes(plan.byId.get(o.itemId)!)).length
+              const late = list.filter((o) => o.pastDue).length
+              return (
+                <tbody key={w} className="divide-y divide-zinc-100 border-t border-zinc-200">
+                  <tr className="cursor-pointer bg-zinc-50/60 hover:bg-zinc-100" onClick={() => toggle(w)}>
+                    <td colSpan={8} className="px-4 py-2">
+                      <span className="flex items-center gap-2">
+                        {isOpen ? <ChevronDown className="size-4 text-zinc-600" /> : <ChevronRight className="size-4 text-zinc-600" />}
+                        <b className="font-semibold">Week {w}</b>
+                        <span className="text-zinc-600">{short(b.start)} – {short(b.end)}</span>
+                        <span className="text-zinc-700">· {list.length} {list.length === 1 ? 'order' : 'orders'}: {make} to make, {list.length - make} to buy</span>
+                        {late > 0 && <Badge tone="red">{late} past due</Badge>}
+                      </span>
                     </td>
                   </tr>
-                )
-              })}
-            </tbody>
+                  {isOpen && list.map((o) => {
+                    const item = plan.byId.get(o.itemId)!
+                    return (
+                      <tr key={`${o.itemId}-${o.week}`} className="hover:bg-zinc-50">
+                        <td className="whitespace-nowrap px-4 py-1.5 pl-10">
+                          <span className="num">{date(o.orderBy)}</span>
+                          {o.pastDue && <span className="ml-2"><Badge tone="red">Past due</Badge></span>}
+                        </td>
+                        <td className="whitespace-nowrap px-3 py-1.5">
+                          <button className="text-left font-medium text-zinc-900 hover:underline" title={`${item.sku}: open its MRP record`} onClick={() => onOpen(item.id)}>{item.name}</button>
+                        </td>
+                        <td className="px-3 py-1.5 text-zinc-700">{plan.level.get(item.id)}</td>
+                        <td className="whitespace-nowrap px-3 py-1.5 text-zinc-700">{makes(item) ? 'Make' : `Buy · ${item.supplierName ?? 'no supplier'}`}</td>
+                        <td className="num whitespace-nowrap px-3 py-1.5 text-right text-zinc-700">{qty(o.net, item.uom)}</td>
+                        <td className="num whitespace-nowrap px-3 py-1.5 text-right font-semibold">{qty(o.qty, item.uom)}<span className="ml-1 text-xs font-normal text-zinc-600">{qText(item)}</span></td>
+                        <td className="whitespace-nowrap px-3 py-1.5 text-zinc-700">{date(o.needDate)} <span className="text-xs text-zinc-600">wk {o.week}</span></td>
+                        <td className="px-4 py-1.5 text-right">
+                          <Button size="sm" className="whitespace-nowrap" busy={busy === `${o.itemId}-${o.week}`} disabled={!makes(item) && !item.supplierId} onClick={() => release(o)}>
+                            <Send className="size-3.5" />{makes(item) ? 'Create work order' : 'Send PO'}
+                          </Button>
+                        </td>
+                      </tr>
+                    )
+                  })}
+                </tbody>
+              )
+            })}
           </table>
         </div>
       )}
@@ -168,7 +217,7 @@ function RecordCard({ rec, plan, onOpen }: { rec: MrpRecord; plan: Plan; onOpen:
         <table className="w-full min-w-[720px] border-collapse text-sm">
           <thead>
             <tr className="bg-zinc-50">
-              <th className="w-56 border-b border-r border-zinc-200 px-3 py-2 text-left font-semibold">{item.name}</th>
+              <th className="w-80 border-b border-r border-zinc-200 px-3 py-2 text-left font-semibold">{item.name}</th>
               <th className="border-b border-r border-zinc-200 px-2 py-2 text-center text-xs font-medium text-zinc-600">Start</th>
               {plan.buckets.map((b, w) => (
                 <th key={b.start} className="border-b border-r border-zinc-200 px-2 py-1.5 text-center last:border-r-0">
@@ -193,7 +242,7 @@ function RecordCard({ rec, plan, onOpen }: { rec: MrpRecord; plan: Plan; onOpen:
             {/* Items we make or pack start with their master schedule: forecast and customer orders. */}
             {([...(rec.forecast ? [['forecast', 'Forecast (MPS)'], ['customer', 'Customer orders']] : []), ...ROWS] as [Row, string][]).map(([row, label]) => (
               <tr key={row} className={row === 'releases' ? 'bg-gold-50' : row === 'forecast' || row === 'customer' ? 'text-zinc-600' : ''}>
-                <th className={`border-b border-r border-zinc-200 px-3 py-2 text-left ${row === 'forecast' || row === 'customer' ? 'font-normal' : 'font-medium'}`}>{label}</th>
+                <th className={`whitespace-nowrap border-b border-r border-zinc-200 px-3 py-2 text-left ${row === 'forecast' || row === 'customer' ? 'font-normal' : 'font-medium'}`}>{label}<span className="ml-1.5 text-xs font-normal text-zinc-500">{MEANING[row]}</span></th>
                 <td className="num border-b border-r border-zinc-200 px-2 py-2 text-center text-zinc-700">{row === 'projected' ? qty(item.onHand) : ''}</td>
                 {(rec[row] ?? []).map((v, w) => {
                   const show = row === 'projected' || v !== 0

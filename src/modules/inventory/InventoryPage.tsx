@@ -7,13 +7,14 @@ import type { ItemOverview } from '../../lib/types'
 import { DataTable, type Column } from '../../components/DataTable'
 import { Badge, ErrorNote, Kpi, PageHeader, Select, Spinner, cx } from '../../components/ui'
 import { ItemDrawer } from '../items/ItemDrawer'
+import { useLinkedId } from '../../lib/links'
 
 export function InventoryPage() {
   const { data: items, isLoading, error } = useItems()
   const { data: locations } = useLocations()
   const [kind, setKind] = useState('')
   const [category, setCategory] = useState('')
-  const [open, setOpen] = useState<number | null>(null)
+  const [open, setOpen] = useState<number | null>(useLinkedId())
   // Units promised on open orders that stock can't cover yet, with the estimated date more arrives.
   const backorders = useQuery({
     queryKey: ['sales_orders', 'backorders'],

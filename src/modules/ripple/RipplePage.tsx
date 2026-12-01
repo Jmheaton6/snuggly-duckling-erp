@@ -1,5 +1,5 @@
 import { useState, type ReactNode } from 'react'
-import { useSearchParams } from 'react-router-dom'
+import { Link, useSearchParams } from 'react-router-dom'
 import { useQuery } from '@tanstack/react-query'
 import { ArrowDown, ArrowRight, BookOpen, CircleCheck, FileText, Package, Radio, Waves } from 'lucide-react'
 import { must, rpc, supabase } from '../../lib/supabase'
@@ -33,17 +33,25 @@ const docOf = (a: Pick<Activity, 'ref_type' | 'ref_id' | 'kinds'>) => {
 }
 const title = (a: Activity) => a.ref_type === 'production' ? (a.kinds.includes('prod_receipt') ? 'Production completed' : 'Production started') : LABEL[a.ref_type] ?? a.ref_type
 // Which screens show something different afterwards (same map as the System Map).
-const SCREENS: Record<string, string[]> = {
-  sale: ['Inventory', 'Dashboard', 'Customer Shop', 'MRP', 'Replenishment', 'Financials', 'Reports'],
-  return: ['Returns', 'Inventory', 'Customer Shop', 'MRP', 'Financials', 'Reports'],
-  transfer: ['Inventory', 'Customer Shop', 'Sales Orders (backorders)'],
-  adjustment: ['Inventory', 'MRP', 'Replenishment', 'Financials'],
-  po_receipt: ['Purchase Orders', 'Inventory', 'Items (avg cost)', 'Suppliers (scorecard)', 'MRP', 'Replenishment', 'Financials'],
-  production: ['Production', 'Inventory', 'MRP', 'Financials', 'Reports'],
-  bill_payment: ['Purchase Orders', 'Suppliers (owed)', 'Financials', 'Dashboard'],
-  expense: ['Financials'],
-  sales_order: ['Sales Orders', 'Customer Shop', 'Inventory (committed / backordered)', 'MRP (gross requirements)'],
-  purchase_order: ['Purchase Orders', 'Inventory (on order)', 'Sales Orders (est. available dates)', 'MRP (scheduled receipts)', 'Replenishment'],
+// Each one links to its page. (Customer Shop is the customers' own login, so it isn't a link.)
+const P: Record<string, string> = {
+  Inventory: '/inventory', Dashboard: '/', MRP: '/mrp', Replenishment: '/replenishment', Financials: '/financials', Reports: '/reports', Returns: '/returns',
+  'Purchase Orders': '/purchasing', 'Items (avg cost)': '/items', 'Suppliers (scorecard)': '/suppliers', 'Suppliers (owed)': '/suppliers', Production: '/production',
+  'Sales Orders': '/sales-orders', 'Sales Orders (backorders)': '/sales-orders', 'Sales Orders (est. available dates)': '/sales-orders',
+  'Inventory (committed / backordered)': '/inventory', 'Inventory (on order)': '/inventory', 'MRP (gross requirements)': '/mrp', 'MRP (scheduled receipts)': '/mrp',
+}
+const screens = (...names: string[]): [string, string][] => names.filter((n) => P[n]).map((n) => [n, P[n]])
+const SCREENS: Record<string, [string, string][]> = {
+  sale: screens('Inventory', 'Dashboard', 'MRP', 'Replenishment', 'Financials', 'Reports'),
+  return: screens('Returns', 'Inventory', 'MRP', 'Financials', 'Reports'),
+  transfer: screens('Inventory', 'Sales Orders (backorders)'),
+  adjustment: screens('Inventory', 'MRP', 'Replenishment', 'Financials'),
+  po_receipt: screens('Purchase Orders', 'Inventory', 'Items (avg cost)', 'Suppliers (scorecard)', 'MRP', 'Replenishment', 'Financials'),
+  production: screens('Production', 'Inventory', 'MRP', 'Financials', 'Reports'),
+  bill_payment: screens('Purchase Orders', 'Suppliers (owed)', 'Financials', 'Dashboard'),
+  expense: screens('Financials'),
+  sales_order: screens('Sales Orders', 'Inventory (committed / backordered)', 'MRP (gross requirements)'),
+  purchase_order: screens('Purchase Orders', 'Inventory (on order)', 'Sales Orders (est. available dates)', 'MRP (scheduled receipts)', 'Replenishment'),
 }
 // Find a transaction by its document number: S-17164 (sale), SO-, PO- (and its receipts), WO-, R-, TR-; a bare number matches any type.
 const DOC_SEARCH: [RegExp, string | null][] = [[/^SO-?0*(\d+)$/i, 'sales_order'], [/^PO-?0*(\d+)$/i, 'purchase_order'], [/^WO-?0*(\d+)$/i, 'production'],
@@ -148,25 +156,17 @@ function Ripple({ a }: { a: Activity }) {
   const credits = journal.reduce((s, j) => s + Number(j.credit), 0)
   const acct = (code: string) => journal.filter((j) => j.account === code).reduce((s, j) => s + Number(j.debit) - Number(j.credit), 0)
   const profit = journal.reduce((s, j) => s + (['revenue', 'contra_revenue'].includes(j.type) ? Number(j.credit) - Number(j.debit) : ['cogs', 'expense'].includes(j.type) ? -(Number(j.debit) - Number(j.credit)) : 0), 0)
-  // Company-wide on-hand change per item (Returns Hold isn't sellable, so MRP doesn't count it).
-  const delta = new Map<number, number>()
-  for (const l of ledger) if (l.location_kind !== 'hold') delta.set(l.item_id, (delta.get(l.item_id) ?? 0) + Number(l.qty))
-  const effects: ReactNode[] = []
-  for (const e of doc.data?.effects ?? []) effects.push(e)
-  for (const [id, d] of delta) {
-    const x = rep.data?.find((y) => y.item_id === id)
-    if (!x || d === 0) continue
-    effects.push(<>MRP: <b>{x.name}</b> starts week 1 with {qty(Number(x.on_hand), x.uom)} on hand ({signed(d, (n) => qty(n, x.uom))}).</>)
-  }
-  for (const x of rep.data ?? []) {
-    effects.push(x.below_rop
-      ? <><Badge tone="red">Reorder</Badge> <b>{x.name}</b>: inventory position {qty(Number(x.position), x.uom)} (on hand + on order − committed) is at or below the reorder point ({qty(Number(x.rop), x.uom)}). Order {qty(Number(x.eoq), x.uom)} (EOQ) today.</>
-      : <><b>{x.name}</b>: inventory position {qty(Number(x.position), x.uom)} vs reorder point {qty(Number(x.rop), x.uom)}; reorder by {date(x.order_by)}.</>)
-  }
-  for (const b of bo.data ?? []) {
-    const x = rep.data?.find((y) => y.item_id === b.item_id)
-    effects.push(<><Badge tone="yellow">Backorder</Badge> <b>{x?.name ?? 'Item'}</b>: {qty(Number(b.backordered))} still backordered on {b.orders} order{b.orders === 1 ? '' : 's'}, est. available {date(b.est_available_date)}.</>)
-  }
+
+  // What happens next, in three plain groups. Resale items follow the reorder point; everything we make,
+  // pack or use as an ingredient is planned by MRP, so it never gets an EOQ suggestion here.
+  const items = rep.data ?? []
+  const reorder = items.filter((x) => x.kind === 'resale' && x.below_rop)
+  const fine = items.filter((x) => x.kind === 'resale' && !x.below_rop)
+  const byMrp = items.filter((x) => x.kind !== 'resale')
+  const backorders = bo.data ?? []
+  const effects = doc.data?.effects ?? []
+  const next = (reorder.length ? 1 : 0) + (byMrp.length ? 1 : 0) + (backorders.length ? 1 : 0) + effects.length
+  const nameOf = (id: number) => items.find((x) => x.item_id === id)?.name ?? ledger.find((l) => l.item_id === id)?.item ?? 'Item'
 
   return (
     <div className="space-y-3">
@@ -174,6 +174,7 @@ function Ripple({ a }: { a: Activity }) {
         <h2 className="text-lg font-semibold">{title(a)} <span className="font-mono text-base text-zinc-600">{docOf(a)}</span></h2>
         <span className="text-sm text-zinc-600">{dateTime(a.ts)}</span>
       </div>
+      {doc.data?.summary && <p className="rounded-lg border border-gold-300 bg-gold-50 px-4 py-3 text-[15px] leading-relaxed text-zinc-900">{doc.data.summary(moved(ledger, a))}</p>}
       <div className="flex flex-wrap items-center gap-2 text-xs">
         <Step icon={FileText} label="Document" n={1} />
         <ArrowRight className="size-3.5 text-zinc-500" />
@@ -181,10 +182,10 @@ function Ripple({ a }: { a: Activity }) {
         <ArrowRight className="size-3.5 text-zinc-500" />
         <Step icon={BookOpen} label={`${journal.length} journal line${journal.length === 1 ? '' : 's'}`} n={journal.length} />
         <ArrowRight className="size-3.5 text-zinc-500" />
-        <Step icon={Waves} label={`${effects.length} ripple${effects.length === 1 ? '' : 's'}`} n={effects.length} />
+        <Step icon={Waves} label="What happens next" n={next} />
       </div>
 
-      <Section n={1} title="Document">
+      <Section n={1} title="Document" see={doc.data?.open}>
         {doc.error ? <ErrorNote error={doc.error} /> : (
           <dl className="grid gap-x-6 gap-y-1.5 text-sm sm:grid-cols-2">
             {(doc.data?.facts ?? []).map(([k, v]) => <div key={k} className="flex justify-between gap-3"><dt className="text-zinc-600">{k}</dt><dd className="text-right font-medium">{v}</dd></div>)}
@@ -195,8 +196,8 @@ function Ripple({ a }: { a: Activity }) {
       <Section n={2} title="Stock ledger">
         {ledger.length === 0 ? <p className="text-sm text-zinc-600">{doc.data?.noStock ?? 'No stock moved.'}</p> : (
           <div className="overflow-x-auto">
-            <table className="w-full min-w-[560px] text-sm">
-              <thead><tr className="border-b border-zinc-200 text-left text-xs text-zinc-600"><th className="py-1.5">Item</th><th>Location</th><th className="text-right">Change</th><th className="text-right">On hand there</th><th className="text-right">Cost</th><th className="text-right">Average cost</th></tr></thead>
+            <table className="w-full min-w-[640px] text-sm">
+              <thead><tr className="border-b border-zinc-200 text-left text-xs text-zinc-600"><th className="py-1.5">Item</th><th>Location</th><th className="text-right">Change</th><th className="text-right">On hand there</th><th className="text-right">Cost</th><th className="text-right">Average cost</th><th className="pl-4 text-right">See it on</th></tr></thead>
               <tbody className="divide-y divide-zinc-100">
                 {ledger.map((l) => {
                   const after = l.qty_after == null ? null : Number(l.qty_after)
@@ -209,6 +210,7 @@ function Ripple({ a }: { a: Activity }) {
                       <td className="num text-right">{after == null ? '—' : <>{qty(after - Number(l.qty))} → <b>{qty(after)}</b></>}</td>
                       <td className="num text-right">{money(Number(l.unit_cost))}</td>
                       <td className="num text-right">{moved ? <>{money(Number(l.avg_before))} → <b>{money(Number(l.avg_after))}</b></> : <span className="text-zinc-500">{l.avg_after != null ? 'unchanged' : '—'}</span>}</td>
+                      <td className="pl-4 text-right"><See to={`/inventory?open=${l.item_id}`} label="Inventory" /></td>
                     </tr>
                   )
                 })}
@@ -218,19 +220,21 @@ function Ripple({ a }: { a: Activity }) {
         )}
       </Section>
       <Down />
-      <Section n={3} title="Books (journal)">
+      <Section n={3} title="Books (journal)" see={journal.length ? ['Financials', '/financials'] : undefined}>
         {journal.length === 0 ? <p className="text-sm text-zinc-600">{doc.data?.noBooks ?? 'No journal entry.'}</p> : <>
           <table className="w-full text-sm">
-            <thead><tr className="border-b border-zinc-200 text-left text-xs text-zinc-600"><th className="py-1.5">Account</th><th className="text-right">Debit</th><th className="text-right">Credit</th></tr></thead>
+            <thead><tr className="border-b border-zinc-200 text-left text-xs text-zinc-600"><th className="py-1.5">Account</th><th className="text-right">Debit</th><th className="text-right">Credit</th><th className="pl-6">In plain words</th></tr></thead>
             <tbody className="divide-y divide-zinc-100">
               {journal.map((j, i) => (
                 <tr key={i}><td className={cx('py-1.5', Number(j.credit) > 0 && 'pl-6')}>{j.name} <span className="text-xs text-zinc-500">{j.account}</span></td>
-                  <td className="num text-right">{Number(j.debit) ? money(Number(j.debit)) : ''}</td><td className="num text-right">{Number(j.credit) ? money(Number(j.credit)) : ''}</td></tr>
+                  <td className="num text-right">{Number(j.debit) ? money(Number(j.debit)) : ''}</td><td className="num text-right">{Number(j.credit) ? money(Number(j.credit)) : ''}</td>
+                  <td className="pl-6 text-zinc-700">{plainWords(j)}</td></tr>
               ))}
             </tbody>
-            <tfoot><tr className="border-t border-zinc-200 font-semibold"><td className="py-1.5"><span className="inline-flex items-center gap-1.5">{Math.abs(debits - credits) < 0.005 ? <><CircleCheck className="size-4 text-green-700" />Balanced</> : 'Out of balance'}</span></td><td className="num text-right">{money(debits)}</td><td className="num text-right">{money(credits)}</td></tr></tfoot>
+            <tfoot><tr className="border-t border-zinc-200 font-semibold"><td className="py-1.5"><span className="inline-flex items-center gap-1.5">{Math.abs(debits - credits) < 0.005 ? <><CircleCheck className="size-4 text-green-700" />Balanced</> : 'Out of balance'}</span></td><td className="num text-right">{money(debits)}</td><td className="num text-right">{money(credits)}</td><td className="pl-6 text-xs font-normal text-zinc-600">Debits always equal credits</td></tr></tfoot>
           </table>
-          <div className="mt-3 flex flex-wrap gap-2 text-xs">
+          <div className="mt-3 flex flex-wrap items-center gap-2 text-xs">
+            <span className="text-zinc-600">Effect on:</span>
             <Chip label="Profit" v={profit} />
             <Chip label="Cash" v={acct('1000')} />
             <Chip label="Inventory" v={acct('1200') + acct('1300')} />
@@ -240,27 +244,97 @@ function Ripple({ a }: { a: Activity }) {
         </>}
       </Section>
       <Down />
-      <Section n={4} title="Ripples">
-        {effects.length === 0 ? <p className="text-sm text-zinc-600">Nothing downstream changed.</p> : (
-          <ul className="space-y-1.5 text-sm">{effects.map((e, i) => <li key={i} className="flex gap-2"><Waves className="mt-0.5 size-4 shrink-0 text-blue-700" /><span>{e}</span></li>)}</ul>
+      <Section n={4} title={<>What happens next <span className="ml-1 text-xs font-normal text-zinc-600">status as of right now</span></>}>
+        {next === 0 && fine.length === 0 ? <p className="text-sm text-zinc-600">Nothing downstream changed.</p> : (
+          <ul className="divide-y divide-zinc-100 text-sm">
+            {effects.map((e, i) => <Next key={i} see={e.see}>{e.text}</Next>)}
+            {reorder.length > 0 && (
+              <Next tag={<Badge tone="red">Below reorder point</Badge>} see={['Purchase Orders', '/purchasing']}>
+                {reorder.map((x, i) => <span key={x.item_id}>{i > 0 && ' · '}<b>{x.name}</b>: inventory position {qty(Number(x.position), x.uom)} ≤ reorder point {qty(Number(x.rop), x.uom)}</span>)}
+                <span className="block text-xs text-zinc-600">Each shows up as a suggested PO (order the EOQ). Inventory position = on hand + on order − committed.</span>
+              </Next>
+            )}
+            {byMrp.length > 0 && (
+              <Next tag={<Badge tone="blue">Planned by MRP</Badge>}>
+                {byMrp.map((x, i) => <span key={x.item_id}>{i > 0 && ' · '}<Link to={`/mrp?open=${x.item_id}`} className="font-medium text-zinc-900 underline decoration-zinc-300 underline-offset-2 hover:decoration-zinc-900">{x.name}</Link> {qty(Number(x.on_hand), x.uom)} on hand</span>)}
+                <span className="block text-xs text-zinc-600">Things we make, pack or use as ingredients. Their new on hand is the Start of their MRP record; click one to open it.</span>
+              </Next>
+            )}
+            {backorders.length > 0 && (
+              <Next tag={<Badge tone="yellow">Backordered</Badge>} see={['Sales Orders', '/sales-orders']}>
+                {backorders.map((b, i) => <span key={b.item_id}>{i > 0 && ' · '}<b>{nameOf(b.item_id)}</b>: {qty(Number(b.backordered))} on {b.orders} order{b.orders === 1 ? '' : 's'}, est. {date(b.est_available_date)}</span>)}
+              </Next>
+            )}
+            {fine.length > 0 && (
+              <Next tag={<Badge tone="green">Fine</Badge>} see={['Replenishment', '/replenishment']}>
+                <span className="text-zinc-700">{fine.length === 1 ? `${fine[0].name} is` : `${fine.length} other items are`} above the reorder point; nothing to order.</span>
+              </Next>
+            )}
+          </ul>
         )}
-        <div className="mt-3 flex flex-wrap items-center gap-1.5 text-xs">
+        <div className="mt-3 flex flex-wrap items-center gap-1.5 border-t border-zinc-100 pt-3 text-xs">
           <span className="text-zinc-600">Screens that updated for everyone:</span>
-          {(SCREENS[a.ref_type] ?? []).map((s) => <span key={s} className="rounded-full bg-zinc-100 px-2 py-0.5 text-zinc-700">{s}</span>)}
+          {(SCREENS[a.ref_type] ?? []).map(([s, to]) => <Link key={s} to={to} className="rounded-full bg-zinc-100 px-2 py-0.5 text-zinc-700 hover:bg-zinc-200">{s}</Link>)}
         </div>
       </Section>
     </div>
   )
 }
 
+// The items a transaction is about (not the components a box or work order pulled), as "50 × Movie Night Box".
+function moved(ledger: Ledger[], a: Activity) {
+  const main: Record<string, string[]> = { sale: ['sale'], return: ['return'], po_receipt: ['po_receipt'], production: a.kinds.includes('prod_receipt') ? ['prod_receipt'] : ['prod_issue'] }
+  const types = main[a.ref_type] ?? []
+  const sum = new Map<string, { n: number; uom: string }>()
+  for (const l of ledger) if (types.includes(l.txn_type)) {
+    const cur = sum.get(l.item) ?? { n: 0, uom: l.uom }
+    sum.set(l.item, { n: cur.n + Math.abs(Number(l.qty)), uom: l.uom })
+  }
+  const parts = [...sum].map(([name, { n, uom }]) => `${qty(n, uom)}${uom === 'lb' ? '' : ' ×'} ${name}`)
+  return parts.length <= 3 ? joinAnd(parts) : `${parts.slice(0, 3).join(', ')} and ${parts.length - 3} more`
+}
+const joinAnd = (p: string[]) => (p.length <= 1 ? p.join('') : `${p.slice(0, -1).join(', ')} and ${p[p.length - 1]}`)
+
+// Each journal line in plain words, by account and side.
+const PLAIN: Record<string, [string, string]> = {
+  '1000': ['money came in', 'money went out'],
+  '1200': ['stock value went up', 'stock value went down'],
+  '1300': ['materials went into production', 'finished goods left production'],
+  '2000': ['we paid down what we owe suppliers', 'we owe the supplier (bill to pay)'],
+  '2100': ['less tax owed to the state', 'tax we collected and owe the state'],
+  '4000': ['sales reversed', 'what we earned'],
+  '4100': ['discount we gave (lowers revenue)', 'discount reversed'],
+  '4200': ['refund for returned goods (lowers revenue)', 'return reversed'],
+  '5000': ['what the goods cost us', 'cost of goods put back'],
+  '5100': ['stock lost or written off', 'stock found'],
+  '5200': ['cost of scrapped units', 'scrap reversed'],
+}
+function plainWords(j: Journal) {
+  const side = Number(j.debit) > 0 ? 0 : 1
+  return PLAIN[j.account]?.[side] ?? (j.type === 'expense' ? (side ? 'expense reversed' : 'a cost of running the business') : '')
+}
+
 function Step({ icon: Icon, label, n }: { icon: typeof Waves; label: string; n: number }) {
   return <span className={cx('inline-flex items-center gap-1.5 rounded-full px-2.5 py-1 font-medium ring-1 ring-inset', n ? 'bg-gold-50 text-gold-800 ring-gold-300' : 'text-zinc-500 ring-zinc-200')}><Icon className="size-3.5" />{label}</span>
 }
-function Section({ n, title, children }: { n: number; title: string; children: ReactNode }) {
+function Section({ n, title, see, children }: { n: number; title: ReactNode; see?: [string, string]; children: ReactNode }) {
   return (
-    <Card title={<span className="flex items-center gap-2"><span className="flex size-5 items-center justify-center rounded-full bg-zinc-900 text-[11px] font-bold text-white">{n}</span>{title}</span>}>
+    <Card title={<span className="flex items-center gap-2"><span className="flex size-5 items-center justify-center rounded-full bg-zinc-900 text-[11px] font-bold text-white">{n}</span>{title}</span>}
+      actions={see && <See to={see[1]} label={see[0]} />}>
       {children}
     </Card>
+  )
+}
+// "See it on" link: opens the screen (and, with ?open=, the exact item or document) where this shows.
+function See({ to, label }: { to: string; label: string }) {
+  return <Link to={to} className="inline-flex items-center gap-1 whitespace-nowrap text-xs font-medium text-gold-800 hover:underline">{label}<ArrowRight className="size-3" /></Link>
+}
+function Next({ tag, see, children }: { tag?: ReactNode; see?: [string, string]; children: ReactNode }) {
+  return (
+    <li className="flex items-start justify-between gap-4 py-2">
+      <span className="min-w-0">{tag && <span className="mr-2">{tag}</span>}{children}</span>
+      {see && <span className="shrink-0 pt-0.5"><See to={see[1]} label={see[0]} /></span>}
+    </li>
   )
 }
 const Down = () => <div className="flex justify-center"><ArrowDown className="size-4 text-zinc-500" /></div>
@@ -270,7 +344,9 @@ function Chip({ label, v }: { label: string; v: number }) {
 }
 
 // The source document for each kind of transaction, plus effects that only it knows about.
-type Doc = { facts: [string, ReactNode][]; effects?: ReactNode[]; itemIds?: number[]; noStock?: string; noBooks?: string }
+// summary: one plain sentence, given the main items moved ("50 × Movie Night Box"). open: the page that holds the document.
+type Effect = { text: ReactNode; see?: [string, string] }
+type Doc = { facts: [string, ReactNode][]; summary?: (moved: string) => ReactNode; open?: [string, string]; effects?: Effect[]; itemIds?: number[]; noStock?: string; noBooks?: string }
 function useDocument(a: Activity) {
   return useQuery({
     queryKey: [a.ref_type === 'sales_order' ? 'sales_orders' : a.ref_type === 'purchase_order' ? 'purchase_orders' : 'documents', 'ripple-doc', a.ref_type, a.ref_id],
@@ -280,22 +356,39 @@ function useDocument(a: Activity) {
         case 'sale': {
           const s = await one<{ subtotal: number; discount_total: number; tax: number; total: number; cogs: number; sales_order_id: number | null; tender: string; locations: { name: string }; customers: { name: string } | null }>(
             supabase.from('sales').select('subtotal, discount_total, tax, total, cogs, sales_order_id, tender, locations(name), customers(name)').eq('id', a.ref_id).single())
-          return { facts: [['Store', s.locations.name], ['Customer', s.customers?.name ?? 'Walk-in'], ['Subtotal', money(s.subtotal)], ['Discounts', money(s.discount_total)], ['Tax', money(s.tax)], ['Total paid', `${money(s.total)} (${s.tender})`], ['Cost of goods', money(s.cogs)], ...(s.sales_order_id ? [['Fulfilled', docNo('sales_order', s.sales_order_id)] as [string, ReactNode]] : [])] }
+          return {
+            facts: [['Store', s.locations.name], ['Customer', s.customers?.name ?? 'Walk-in'], ['Subtotal', money(s.subtotal)], ['Discounts', money(s.discount_total)], ['Tax', money(s.tax)], ['Total paid', `${money(s.total)} (${s.tender})`], ['Cost of goods', money(s.cogs)], ...(s.sales_order_id ? [['Fulfilled', docNo('sales_order', s.sales_order_id)] as [string, ReactNode]] : [])],
+            summary: (m) => <><b>{s.customers?.name ?? 'A walk-in customer'}</b> {s.sales_order_id ? <>picked up {docNo('sales_order', s.sales_order_id)}</> : 'bought'} at {s.locations.name}: {m}, <b>{money(s.total)}</b> paid by {s.tender}. Our cost for the goods was {money(s.cogs)}.</>,
+            open: s.sales_order_id ? ['Sales Orders', `/sales-orders?open=${s.sales_order_id}`] : undefined,
+          }
         }
         case 'return': {
           const x = await one<{ kind: string; sale_id: number; refund_total: number; cogs_reversed: number; exchange_sale_id: number | null; locations: { name: string } }>(
             supabase.from('returns').select('kind, sale_id, refund_total, cogs_reversed, exchange_sale_id, locations(name)').eq('id', a.ref_id).single())
-          return { facts: [['Original receipt', docNo('sale', x.sale_id)], ['Store', x.locations.name], ['Refund', money(x.refund_total)], ['Cost put back', money(x.cogs_reversed)], ...(x.exchange_sale_id ? [['Exchanged for', docNo('sale', x.exchange_sale_id)] as [string, ReactNode]] : [])] }
+          return {
+            facts: [['Original receipt', docNo('sale', x.sale_id)], ['Store', x.locations.name], ['Refund', money(x.refund_total)], ['Cost put back', money(x.cogs_reversed)], ...(x.exchange_sale_id ? [['Exchanged for', docNo('sale', x.exchange_sale_id)] as [string, ReactNode]] : [])],
+            summary: (m) => <>{x.locations.name} took back {m} from receipt {docNo('sale', x.sale_id)}{x.exchange_sale_id ? <> as an exchange ({docNo('sale', x.exchange_sale_id)})</> : <> and refunded <b>{money(x.refund_total)}</b></>}.</>,
+            open: ['Returns', '/returns'],
+          }
         }
         case 'transfer': {
           const x = await one<{ qty: number; note: string | null; items: { name: string }; from: { name: string }; to: { name: string } }>(
             supabase.from('transfers').select('qty, note, items(name), from:locations!transfers_from_location_id_fkey(name), to:locations!transfers_to_location_id_fkey(name)').eq('id', a.ref_id).single())
-          return { facts: [['Item', x.items.name], ['Quantity', qty(x.qty)], ['From', x.from.name], ['To', x.to.name], ...(x.note ? [['Note', x.note] as [string, ReactNode]] : [])], noBooks: 'No journal entry: the company owns the same stock, just in a different place.' }
+          return {
+            facts: [['Item', x.items.name], ['Quantity', qty(x.qty)], ['From', x.from.name], ['To', x.to.name], ...(x.note ? [['Note', x.note] as [string, ReactNode]] : [])],
+            summary: () => <>Moved <b>{qty(x.qty)} × {x.items.name}</b> from {x.from.name} to {x.to.name}. The company owns the same stock, so the books don't change.</>,
+            open: ['Transfers & Counts', '/moves'],
+            noBooks: 'No journal entry: the company owns the same stock, just in a different place.',
+          }
         }
         case 'adjustment': {
           const x = await one<{ qty_before: number; qty_after: number; delta: number; reason_code: string; items: { name: string }; locations: { name: string }; reason_codes: { label: string } }>(
             supabase.from('adjustments').select('qty_before, qty_after, delta, reason_code, items(name), locations(name), reason_codes(label)').eq('id', a.ref_id).single())
-          return { facts: [['Item', x.items.name], ['Location', x.locations.name], ['Reason', x.reason_codes.label], ['Counted', `${qty(x.qty_before)} → ${qty(x.qty_after)}`]] }
+          return {
+            facts: [['Item', x.items.name], ['Location', x.locations.name], ['Reason', x.reason_codes.label], ['Counted', `${qty(x.qty_before)} → ${qty(x.qty_after)}`]],
+            summary: () => <><b>{x.items.name}</b> at {x.locations.name} went from {qty(x.qty_before)} to {qty(x.qty_after)} ({x.reason_codes.label.toLowerCase()}).</>,
+            open: ['Transfers & Counts', '/moves'],
+          }
         }
         case 'po_receipt': {
           const x = await one<{ po_id: number; locations: { name: string }; purchase_orders: { expected_date: string; status: string; suppliers: { name: string; payment_terms: string } }; supplier_bills: { amount: number; due_date: string }[] }>(
@@ -305,24 +398,43 @@ function useDocument(a: Activity) {
           const bill = x.supplier_bills[0]
           return {
             facts: [['Purchase order', docNo('purchase_order', x.po_id)], ['Supplier', x.purchase_orders.suppliers.name], ['Received at', x.locations.name], ['Expected', date(x.purchase_orders.expected_date)], ['PO status now', x.purchase_orders.status]],
+            summary: (m) => <><b>{x.purchase_orders.suppliers.name}</b> delivered {m} to {x.locations.name} on {docNo('purchase_order', x.po_id)}, {late <= 0 ? 'on time' : `${late} day${late === 1 ? '' : 's'} late`}.{bill ? <> We now owe them <b>{money(bill.amount)}</b>, due {date(bill.due_date)}.</> : ''}</>,
+            open: ['Purchase Orders', `/purchasing?open=${x.po_id}`],
             effects: [
-              ...(bill ? [<>Supplier bill created: <b>{money(bill.amount)}</b> owed to {x.purchase_orders.suppliers.name}, due {date(bill.due_date)} ({x.purchase_orders.suppliers.payment_terms}).</>] : []),
-              <>Scorecard: arrived {late <= 0 ? <Badge tone="green">on time</Badge> : <Badge tone="red">{late} days late</Badge>} against the expected date.</>,
+              ...(bill ? [{ text: <><Badge tone="gray">Supplier bill</Badge> <span className="ml-2"><b>{money(bill.amount)}</b> owed to {x.purchase_orders.suppliers.name}, due {date(bill.due_date)} ({x.purchase_orders.suppliers.payment_terms}).</span></>, see: ['Purchase Orders', `/purchasing?open=${x.po_id}`] as [string, string] }] : []),
+              { text: <><Badge tone="gray">Scorecard</Badge> <span className="ml-2">Arrived {late <= 0 ? <Badge tone="green">on time</Badge> : <Badge tone="red">{late} days late</Badge>} against the expected date.</span></>, see: ['Suppliers', '/suppliers'] },
             ],
           }
         }
         case 'production': {
           const x = await one<{ item_id: number; status: string; qty_planned: number; qty_started: number | null; qty_good: number | null; qty_scrapped: number | null; material_cost: number | null; unit_cost: number | null; items: { name: string }; locations: { name: string } }>(
             supabase.from('production_orders').select('item_id, status, qty_planned, qty_started, qty_good, qty_scrapped, material_cost, unit_cost, items(name), locations(name)').eq('id', a.ref_id).single())
-          return { facts: [['Item', x.items.name], ['Location', x.locations.name], ['Started', qty(Number(x.qty_started ?? 0))], ['Good / scrapped', x.qty_good == null ? '—' : `${qty(x.qty_good)} / ${qty(Number(x.qty_scrapped))}`], ['Material cost', money(x.material_cost)], ['Unit cost', x.unit_cost == null ? '—' : money(x.unit_cost)], ['Status now', x.status]] }
+          const done = a.kinds.includes('prod_receipt')
+          return {
+            facts: [['Item', x.items.name], ['Location', x.locations.name], ['Started', qty(Number(x.qty_started ?? 0))], ['Good / scrapped', x.qty_good == null ? '—' : `${qty(x.qty_good)} / ${qty(Number(x.qty_scrapped))}`], ['Material cost', money(x.material_cost)], ['Unit cost', x.unit_cost == null ? '—' : money(x.unit_cost)], ['Status now', x.status]],
+            summary: (m) => done
+              ? <>{docNo('production', a.ref_id)} finished at {x.locations.name}: <b>{qty(Number(x.qty_good))} × {x.items.name}</b> made{Number(x.qty_scrapped) > 0 ? `, ${qty(Number(x.qty_scrapped))} scrapped` : ''}, at {money(x.unit_cost)} each.</>
+              : <>{docNo('production', a.ref_id)} started at {x.locations.name} to make <b>{qty(Number(x.qty_started ?? 0))} × {x.items.name}</b>: it took {m} off the shelf.</>,
+            open: ['Production', `/production?open=${a.ref_id}`],
+          }
         }
         case 'bill_payment': {
           const x = await one<{ amount: number; due_date: string; po_id: number; suppliers: { name: string } }>(supabase.from('supplier_bills').select('amount, due_date, po_id, suppliers(name)').eq('id', a.ref_id).single())
-          return { facts: [['Supplier', x.suppliers.name], ['Amount', money(x.amount)], ['Was due', date(x.due_date)], ['For', docNo('purchase_order', x.po_id)]], noStock: 'No stock moved: paying a bill only settles what is owed.' }
+          return {
+            facts: [['Supplier', x.suppliers.name], ['Amount', money(x.amount)], ['Was due', date(x.due_date)], ['For', docNo('purchase_order', x.po_id)]],
+            summary: () => <>We paid <b>{x.suppliers.name} {money(x.amount)}</b> for {docNo('purchase_order', x.po_id)}. Cash went down and so did what we owe them; profit doesn't change.</>,
+            open: ['Purchase Orders', `/purchasing?open=${x.po_id}`],
+            noStock: 'No stock moved: paying a bill only settles what is owed.',
+          }
         }
         case 'expense': {
           const x = await one<{ amount: number; memo: string | null; accounts: { name: string } }>(supabase.from('expenses').select('amount, memo, accounts(name)').eq('id', a.ref_id).single())
-          return { facts: [['Account', x.accounts.name], ['Amount', money(x.amount)], ['Memo', x.memo ?? '—']], noStock: 'No stock moved.' }
+          return {
+            facts: [['Account', x.accounts.name], ['Amount', money(x.amount)], ['Memo', x.memo ?? '—']],
+            summary: () => <>We recorded <b>{money(x.amount)}</b> of {x.accounts.name.toLowerCase()}{x.memo ? ` (${x.memo})` : ''}. It lowers profit and cash.</>,
+            open: ['Financials', '/financials'],
+            noStock: 'No stock moved.',
+          }
         }
         case 'sales_order': {
           const lines = await one<{ item_id: number; item_name: string; qty: number; backordered: number; est_available_date: string | null; requested_date: string; status: string }[]>(
@@ -332,8 +444,13 @@ function useDocument(a: Activity) {
           const wk = mrpWeek(o.requested_date)
           return {
             facts: [['Customer', o.customers.name], ['Pickup', `${o.locations.name}, ${date(o.requested_date)}`], ['Placed', o.source === 'portal' ? 'Online (customer)' : 'By staff'], ['Status now', o.status]],
+            summary: () => <><b>{o.customers.name}</b> {o.source === 'portal' ? 'ordered online' : 'ordered through staff'}: {joinAnd(lines.map((l) => `${qty(Number(l.qty))} × ${l.item_name}`))}, for pickup at {o.locations.name} on {date(o.requested_date)}. Nothing moves or gets booked until it's handed over.</>,
+            open: ['Sales Orders', `/sales-orders?open=${a.ref_id}`],
             itemIds: [],
-            effects: o.status === 'placed' ? lines.map((l) => <>MRP: <b>{qty(Number(l.qty))} {l.item_name}</b> added to gross requirements in week {wk}{wk === 1 && o.requested_date < addDays(today(), 0) ? ' (overdue)' : ''}. {Number(l.backordered) > 0 ? <><Badge tone="red">{qty(Number(l.backordered))} backordered</Badge> est. {date(l.est_available_date)}</> : <Badge tone="green">Stock reserved</Badge>}</>) : [<>This order is now {o.status}, so it no longer counts as demand.</>],
+            effects: o.status === 'placed' ? lines.map((l) => ({
+              text: <>{Number(l.backordered) > 0 ? <Badge tone="yellow">{qty(Number(l.backordered))} backordered</Badge> : <Badge tone="green">Stock reserved</Badge>}<span className="ml-2"><b>{qty(Number(l.qty))} {l.item_name}</b> added to MRP gross requirements, week {wk}{wk === 1 && o.requested_date < addDays(today(), 0) ? ' (overdue)' : ''}{Number(l.backordered) > 0 ? `; est. available ${date(l.est_available_date)}` : ''}.</span></>,
+              see: ['MRP', `/mrp?open=${l.item_id}`] as [string, string],
+            })) : [{ text: <>This order is now {o.status}, so it no longer counts as demand.</> }],
             noStock: 'No stock moved: a placed order is demand. It claims stock in pickup-date order and shows up in MRP.',
             noBooks: 'No journal entry until the order is fulfilled (then it posts as a sale).',
           }
@@ -344,8 +461,13 @@ function useDocument(a: Activity) {
           const wk = mrpWeek(p.expected_date)
           return {
             facts: [['Supplier', p.suppliers.name], ['Expected', date(p.expected_date)], ['Status now', p.status], ['Lines', String(p.po_lines.length)]],
+            summary: () => <>We sent {docNo('purchase_order', a.ref_id)} to <b>{p.suppliers.name}</b> for {joinAnd(p.po_lines.map((l) => `${qty(Number(l.qty_ordered), l.items.uom)}${l.items.uom === 'lb' ? '' : ' ×'} ${l.items.name}`))}, expected {date(p.expected_date)}. Nothing is booked until it arrives.</>,
+            open: ['Purchase Orders', `/purchasing?open=${a.ref_id}`],
             itemIds: p.po_lines.map((l) => l.item_id),
-            effects: p.po_lines.map((l) => <>MRP: <b>{qty(Number(l.qty_ordered), l.items.uom)} {l.items.name}</b> is a scheduled receipt in week {wk}; it also counts as on order for reorder points and sets backorder dates.</>),
+            effects: p.po_lines.map((l) => ({
+              text: <><Badge tone="gray">On order</Badge><span className="ml-2"><b>{qty(Number(l.qty_ordered), l.items.uom)} {l.items.name}</b>: a scheduled receipt in MRP week {wk}, counts as on order for the reorder point, and sets backorder dates.</span></>,
+              see: ['MRP', `/mrp?open=${l.item_id}`] as [string, string],
+            })),
             noStock: 'No stock moved yet: it arrives when the PO is received.',
             noBooks: 'No journal entry until the goods arrive (then Dr Inventory / Cr Accounts Payable).',
           }

@@ -14,6 +14,7 @@ import { useQtyPrompt } from '../../components/QtyPrompt'
 import { PoCalendar, type PoDraft, type Suggestion } from './PoCalendar'
 import { makes, useMrpPlan } from '../mrp/useMrpPlan'
 import { Badge, Button, Card, Drawer, ErrorNote, Field, Input, Modal, PageHeader, Select, Spinner, cx, type Tone } from '../../components/ui'
+import { useLinkedId } from '../../lib/links'
 
 type PoLine = { id: number; item_id: number; qty_ordered: number; qty_received: number; unit_cost: number; items: { name: string; sku: string; uom: string; barcode: string } }
 type Bill = { id: number; amount: number; bill_date: string; due_date: string; paid_at: string | null }
@@ -102,7 +103,7 @@ function useSuggestions() {
 
 export function PurchasingPage() {
   const [tab, setTab] = useState('open')
-  const [open, setOpen] = useState<number | null>(null)
+  const [open, setOpen] = useState<number | null>(useLinkedId())
   const [creating, setCreating] = useState(false)
   const [view, setView] = useState<View>('calendar')
   const [day, setDay] = useState(today())

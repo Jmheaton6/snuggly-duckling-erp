@@ -11,6 +11,7 @@ import type { PlannedOrder } from '../mrp/engine'
 import type { ItemOverview } from '../../lib/types'
 import { DataTable, type Column } from '../../components/DataTable'
 import { Badge, Button, Card, Drawer, ErrorNote, Field, Input, Kpi, MathNote, Modal, PageHeader, Select, Spinner, cx, type Tone } from '../../components/ui'
+import { useLinkedId } from '../../lib/links'
 
 type Wo = {
   id: number; item_id: number; location_id: number; status: 'planned' | 'in_progress' | 'completed' | 'cancelled'
@@ -66,7 +67,7 @@ function useScrapReasons() {
 export function ProductionPage() {
   const [view, setView] = useState<'orders' | 'report'>('orders')
   const [tab, setTab] = useState<(typeof TABS)[number]>('planned')
-  const [opened, setOpen] = useState<number | null>(null)
+  const [opened, setOpen] = useState<number | null>(useLinkedId())
   const [creating, setCreating] = useState(false)
   const wos = useWorkOrders()
   const { data: boms } = useBoms()

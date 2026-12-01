@@ -9,6 +9,7 @@ import type { SalesOrderLineRow, SalesOrderRow } from '../../lib/types'
 import { DataTable, type Column } from '../../components/DataTable'
 import { ReceiptModal } from '../../components/Receipt'
 import { Badge, Button, Drawer, ErrorNote, Field, Input, Modal, PageHeader, Select, Spinner, cx, type Tone } from '../../components/ui'
+import { useLinkedId } from '../../lib/links'
 
 export const SO_STATUS: Record<string, { label: string; tone: Tone }> = {
   placed: { label: 'Order placed', tone: 'yellow' },
@@ -20,7 +21,7 @@ const TABS = ['placed', 'fulfilled', 'closed', 'cancelled', ''] as const
 
 export function SalesOrdersPage() {
   const [tab, setTab] = useState<(typeof TABS)[number]>('placed')
-  const [open, setOpen] = useState<number | null>(null)
+  const [open, setOpen] = useState<number | null>(useLinkedId())
   const [creating, setCreating] = useState(false)
   const orders = useQuery({
     queryKey: ['sales_orders', 'list'],
