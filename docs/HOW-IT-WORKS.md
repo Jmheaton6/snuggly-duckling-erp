@@ -40,6 +40,7 @@ The interactive version is the **System Map** artifact; this file is the same fa
   2. **Stock ledger:** each item and location, on hand before → after, cost, and average cost before → after.
   3. **Books:** the journal lines, a balanced check, and the effect on profit, cash, inventory, money owed to suppliers, and sales tax owed.
   4. **Ripples:** MRP's new starting on hand, reorder status, backorders, supplier bills and scorecard, and which screens updated.
+- **Easier to read (Dec 1):** a one-sentence summary on top ("Dr. Zach Wright picked up SO-00173 at Main Street Store: 96 × House Trail Mix…, $1,097.01 paid by card"); a **See it on →** link on every row (Inventory, Sales Orders, Purchase Orders, Production and MRP open the exact item or document through `?open=<id>`, `src/lib/links.ts`); the journal has an **In plain words** column (Cash = money came in, Revenue = what we earned…); section 4 is **What happens next (status as of right now)** in groups: Below reorder point (resale → suggested PO), Planned by MRP (made items, boxes and components, never an EOQ), Backordered, Fine. Stock before → after is that transaction's history; section 4 is today's status.
 - **Lives:** Ripple view → `find_activity`, `ripple`. Every stock-ledger row now records `qty_after`, `avg_cost_before` and `avg_cost_after` (set by the costing trigger).
 - **Demo:** put Ripple view on the screen, then ring a sale or scan-receive a PO on another device. It appears within about a second. "See the ripple" on any receipt jumps to that sale.
 - **If Wright asks** "how do you know the numbers are consistent?": the same database step writes the document, the ledger and the journal. Debits always equal credits, and on hand is the running total of the ledger.
@@ -57,6 +58,8 @@ The interactive version is the **System Map** artifact; this file is the same fa
 - **If Wright asks** "where does COGS come from?": qty × the item's average cost at that moment.
 
 ### Sales orders and the customer shop
+- **Move N from warehouse (Dec 1):** moves what this store still needs for the line *and* any earlier-pickup orders ahead of it (`v_sales_order_lines.short`, migration 0025), so one click clears the backorder; a note says how much covers earlier orders. The shop's product quantity can be typed (for big orders from a phone).
+- **Demo customer:** Dr. Zach Wright, login zach.wright@example.com (made by `cli-setup.ts users`; kept by Reset demo).
 - **Does:** a customer (shop) or staff member places a pickup order. Placed → Fulfilled → Closed, or Cancelled.
 - **Lives:** Sales Orders and Customer Shop → `create_sales_order`, `fulfill_sales_order` (runs `post_sale`), `close_`, `cancel_sales_order`.
 - **Affects:** a placed order changes no stock or money. It claims stock in pickup-date order (backorders, with an estimated date) and is a gross requirement in MRP. Fulfilling it posts the sale.
@@ -161,6 +164,7 @@ The interactive version is the **System Map** artifact; this file is the same fa
 ## Plan
 
 ### MRP
+- **Layout (Dec 1):** three numbered steps on top (master schedule → MRP record → planned orders); the MRP record comes first, each row with its plain meaning (gross requirements · total needed, projected on hand · left at week end, net requirements · still short, planned order releases · when to place them); planned orders are grouped by the week to place them, week 1 open.
 - **Lives:** MRP page; `src/modules/mrp/engine.ts` uses the Chapter 10 record formulas (`npm run test:mrp` checks it against the slide problems).
 - **Does:** master schedule → gross requirements by week → net against on hand and scheduled receipts → lot size (L4L or FOQ; L4L rounds up to whole units unless sold by weight) → release offset by lead time → each parent's releases become its components' gross requirements, level by level.
 - **Master production schedule (MPS, Nov 30):** for each item we make or pack (3 made items, 3 gift boxes), the record starts with **Forecast (MPS)** = units sold per open day (last 180 days, direct sales only, `v_mps_rate`) × open days that week (Sundays closed; week 1 from today), and **Customer orders** (open sales orders due that week). Gross requirements = the **greater** of the two + whatever parents need (dependent demand). `npm run test:mrp` checks the rule.
