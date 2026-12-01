@@ -1,9 +1,9 @@
-import { useState } from 'react'
+import { useState, type ReactNode } from 'react'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { Plus } from 'lucide-react'
 import { must, supabase } from '../../lib/supabase'
 import { useItems, useSuppliers } from '../../lib/queries'
-import { date, money, pct, qty, today } from '../../lib/format'
+import { date, money, pct, qty } from '../../lib/format'
 import { useToast } from '../../lib/toast'
 import type { ItemOverview, Supplier } from '../../lib/types'
 import { DataTable, type Column } from '../../components/DataTable'
@@ -22,6 +22,7 @@ type Score = {
   fill_rate: number | null; owed: number; overdue: number; next_due: string | null; open_bills: number; rating: 'Keep' | 'Watch' | 'Replace' | 'New'
 }
 const RATING: Record<Score['rating'], Tone> = { Keep: 'green', Watch: 'yellow', Replace: 'red', New: 'gray' }
+const RANK: Record<Score['rating'], number> = { Replace: 0, Watch: 1, New: 2, Keep: 3 }
 type Row = Supplier & { score?: Score }
 
 // Which rule set the rating, mirroring v_supplier_scorecard, so the badge explains itself.
@@ -44,30 +45,33 @@ export function SuppliersPage() {
 
   const columns: Column<Row>[] = [
     { key: 'name', header: 'Supplier', render: (s) => <span className="font-medium">{s.name}<span className="block text-xs font-normal text-zinc-600">{s.contact_name} · {s.phone}</span></span> },
+    // Worst first, so the suppliers that need attention are on top.
+    { key: 'rating', header: 'Rating', value: (s) => (s.score ? RANK[s.score.rating] : 9), render: (s) => s.score ? <span><Badge tone={RATING[s.score.rating]}>{s.score.rating}</Badge><span className="block text-xs text-zinc-600">{ratingReason(s.score)}</span></span> : null },
     { key: 'pos', header: 'POs', align: 'right', value: (s) => n(s.score?.pos_received), render: (s) => n(s.score?.pos_received) ?? 0 },
-    { key: 'on_time', header: 'On time', align: 'right', value: (s) => n(s.score?.on_time_rate),
-      render: (s) => <span className={n(s.score?.on_time_rate) != null && n(s.score?.on_time_rate)! < 0.7 ? 'font-semibold text-red-700' : ''}>{pct(n(s.score?.on_time_rate))}</span> },
-    { key: 'lead', header: 'Lead time (actual vs quoted)', align: 'right', value: (s) => n(s.score?.avg_actual_lead),
+    // Each measure is shaded when it misses its Keep target (red when it is at the Replace level).
+    { key: 'on_time', header: 'On time (≥ 90%)', align: 'right', value: (s) => n(s.score?.on_time_rate),
+      render: (s) => { const v = n(s.score?.on_time_rate); return <Mark miss={v != null && v < 0.9} bad={v != null && v < 0.7}>{pct(v)}</Mark> } },
+    { key: 'fill', header: 'Fill rate (≥ 95%)', align: 'right', value: (s) => n(s.score?.fill_rate),
+      render: (s) => { const v = n(s.score?.fill_rate); return <Mark miss={v != null && v < 0.95} bad={v != null && v < 0.9}>{pct(v, 1)}</Mark> } },
+    { key: 'lead', header: 'Lead time (≤ quoted)', align: 'right', value: (s) => n(s.score?.avg_actual_lead),
       render: (s) => {
         const a = n(s.score?.avg_actual_lead)
         if (a == null) return <span className="text-zinc-500">—</span>
-        const diff = Math.round((a - s.lead_time_days) * 10) / 10
-        return <span>{a} vs {s.lead_time_days} days <span className={diff > 0.5 ? 'text-red-700' : 'text-zinc-600'}>({diff > 0 ? '+' : ''}{diff})</span></span>
+        return <span><Mark miss={a > s.lead_time_days}>{a} days</Mark><span className="block text-xs text-zinc-600">quoted {s.lead_time_days}</span></span>
       } },
-    { key: 'fill', header: 'Fill rate', align: 'right', value: (s) => n(s.score?.fill_rate),
-      render: (s) => <span className={n(s.score?.fill_rate) != null && n(s.score?.fill_rate)! < 0.9 ? 'font-semibold text-red-700' : ''}>{pct(n(s.score?.fill_rate), 1)}</span> },
-    // Accounts payable: unpaid bills from receipts, with the earliest due date and the terms that set it.
+    // Accounts payable: unpaid bills from receipts, with the overdue part or the next due date, and the terms that set it.
     { key: 'owed', header: 'Owed (unpaid bills)', align: 'right', value: (s) => n(s.score?.owed),
-      render: (s) => (
-        <span>
-          {money(n(s.score?.owed) ?? 0)}
-          {(n(s.score?.overdue) ?? 0) > 0 && <span className="block text-xs text-red-700">{money(n(s.score?.overdue))} overdue</span>}
-          <span className={cx('block text-xs', s.score?.next_due && s.score.next_due < today() ? 'text-red-700' : 'text-zinc-600')}>
-            {s.score?.next_due ? `Due ${date(s.score.next_due).replace(/, \d{4}$/, '')} · ` : ''}{s.payment_terms}
+      render: (s) => {
+        const overdue = n(s.score?.overdue) ?? 0
+        return (
+          <span>
+            {money(n(s.score?.owed) ?? 0)}
+            <span className={cx('block text-xs', overdue > 0 ? 'text-red-700' : 'text-zinc-600')}>
+              {overdue > 0 ? `${money(overdue)} overdue · ` : s.score?.next_due ? `Due ${date(s.score.next_due).replace(/, \d{4}$/, '')} · ` : ''}{s.payment_terms}
+            </span>
           </span>
-        </span>
-      ) },
-    { key: 'rating', header: 'Rating', value: (s) => s.score?.rating, render: (s) => s.score ? <span><Badge tone={RATING[s.score.rating]}>{s.score.rating}</Badge><span className="block text-xs text-zinc-600">{ratingReason(s.score)}</span></span> : null },
+        )
+      } },
   ]
 
   if (isLoading) return <Spinner />
@@ -89,12 +93,22 @@ export function SuppliersPage() {
           <span><b className="font-medium">Fill rate</b> = received ÷ ordered</span>
           <span><b className="font-medium">Owed</b> = unpaid bills, due receipt date + terms</span>
         </div>
+        <div className="flex flex-wrap gap-x-5 gap-y-1">
+          <span className="w-16 font-medium text-zinc-800">Shading</span>
+          <span><Mark miss>yellow</Mark> misses the Keep target</span>
+          <span><Mark miss bad>red</Mark> at the Replace level</span>
+        </div>
       </div>
       <ErrorNote error={error ?? scores.error} />
-      <DataTable rows={rows} columns={columns} rowKey={(s) => s.id} onRowClick={setEditing} search dense />
+      <DataTable rows={rows} columns={columns} rowKey={(s) => s.id} onRowClick={setEditing} search dense initialSort={{ key: 'rating', dir: 'asc' }} />
       {editing && <SupplierForm supplier={editing} onClose={() => setEditing(null)} />}
     </>
   )
+}
+
+// A measure, shaded when it misses its target.
+function Mark({ miss, bad, children }: { miss?: boolean; bad?: boolean; children: ReactNode }) {
+  return <span className={cx('rounded px-1.5 py-0.5', bad ? 'bg-red-50 font-semibold text-red-700' : miss && 'bg-gold-100 font-medium text-gold-800')}>{children}</span>
 }
 
 function SupplierForm({ supplier, onClose }: { supplier: Partial<Supplier>; onClose: () => void }) {

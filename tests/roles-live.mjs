@@ -3,7 +3,7 @@
 import { chromium } from 'playwright'
 import { createClient } from '@supabase/supabase-js'
 process.loadEnvFile('.env.local')
-const URL = process.argv[2] ?? 'https://jmheaton6.github.io/snuggly-duckling-erp/'
+const SITE = process.argv[2] ?? 'https://jmheaton6.github.io/snuggly-duckling-erp/'
 const problems = []
 const expect = (ok, msg) => { console.log(`${ok ? 'ok  ' : 'FAIL'} ${msg}`); if (!ok) problems.push(msg) }
 
@@ -24,14 +24,14 @@ const browser = await chromium.launch(process.env.PW_CHROMIUM ? { executablePath
 for (const [role, blocked, open] of [['cashier', ['/financials', '/purchasing', '/suppliers', '/reports', '/production', '/mrp', '/replenishment', '/settings', '/ripple'], ['/pos', '/inventory']],
                                       ['warehouse', ['/pos', '/financials', '/reports', '/settings', '/ripple'], ['/purchasing', '/production']]]) {
   const page = await browser.newPage({ viewport: { width: 1440, height: 900 } })
-  await page.goto(URL)
+  await page.goto(SITE)
   await page.getByLabel('Email').fill(`${role}@snugglyduckling.example`)
   await page.getByLabel('Password').fill(process.env.DEMO_PASSWORD)
   await page.getByRole('button', { name: 'Sign in' }).click()
   await page.waitForTimeout(2500)
-  for (const p of blocked) { await page.goto(URL + '#' + p); await page.waitForTimeout(700); expect(new URL(page.url()).hash === '#/', `${role} typing #${p} lands on the Dashboard`) }
-  for (const p of open) { await page.goto(URL + '#' + p); await page.waitForTimeout(700); expect(new URL(page.url()).hash === '#' + p, `${role} can open #${p}`) }
-  await page.goto(URL + '#/'); await page.waitForTimeout(1500)
+  for (const p of blocked) { await page.goto(SITE + '#' + p); await page.waitForTimeout(700); expect(new URL(page.url()).hash === '#/', `${role} typing #${p} lands on the Dashboard`) }
+  for (const p of open) { await page.goto(SITE + '#' + p); await page.waitForTimeout(700); expect(new URL(page.url()).hash === '#' + p, `${role} can open #${p}`) }
+  await page.goto(SITE + '#/'); await page.waitForTimeout(1500)
   const tiles = await page.locator('main').innerText()
   expect(!/Gross margin|Owed to suppliers|Inventory value/.test(tiles), `${role} Dashboard shows no money tiles`)
   await page.close()
