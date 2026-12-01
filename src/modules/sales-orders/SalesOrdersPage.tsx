@@ -130,13 +130,18 @@ function OrderDrawer({ order, onClose }: { order: SalesOrderRow | undefined; onC
                       <div className="space-y-1">
                         <Badge tone="red">{qty(l.backordered)} backordered</Badge>
                         <p className="text-xs text-zinc-700">Est. available {date(l.est_available_date)}</p>
-                        {order.location_id !== 3 && l.kind !== 'kit' && warehouse(l.item_id) > 0 && (
-                          <Button size="sm" busy={busy === `move${l.id}`}
-                            onClick={() => act(`move${l.id}`, 'transfer_stock', { p_item_id: l.item_id, p_from_location_id: 3, p_to_location_id: order.location_id, p_qty: Math.min(l.backordered, warehouse(l.item_id)), p_note: `For ${docNo('sales_order', order.id)}` },
-                              `Moved ${Math.min(l.backordered, warehouse(l.item_id))} from the warehouse`)}>
-                            <ArrowRightLeft className="size-3.5" />Move {qty(Math.min(l.backordered, warehouse(l.item_id)))} from warehouse
-                          </Button>
-                        )}
+                        {/* Moves enough for this line and any earlier orders here that claim the stock first. */}
+                        {order.location_id !== 3 && l.kind !== 'kit' && warehouse(l.item_id) > 0 && (() => {
+                          const n = Math.min(Number(l.short) || l.backordered, warehouse(l.item_id))
+                          return <>
+                            <Button size="sm" busy={busy === `move${l.id}`}
+                              onClick={() => act(`move${l.id}`, 'transfer_stock', { p_item_id: l.item_id, p_from_location_id: 3, p_to_location_id: order.location_id, p_qty: n, p_note: `For ${docNo('sales_order', order.id)}` },
+                                `Moved ${qty(n)} from the warehouse`)}>
+                              <ArrowRightLeft className="size-3.5" />Move {qty(n)} from warehouse
+                            </Button>
+                            {n > l.backordered && <p className="text-xs text-zinc-600">{qty(n - l.backordered)} of it covers earlier orders here first</p>}
+                          </>
+                        })()}
                       </div>
                     ) : <Badge tone="green">Ready</Badge>}
                   </td>

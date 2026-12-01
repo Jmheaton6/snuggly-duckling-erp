@@ -72,11 +72,16 @@ if (cmd === 'migrate') {
     ['warehouse@snugglyduckling.example', 'Warehouse & Kitchen', 'warehouse', 3, null],
     ['emma.larsen@example.com', 'Emma Larsen', 'customer', null, 7],
     ['office@provotechhub.example', 'Provo Tech Hub', 'customer', null, 1],
+    ['zach.wright@example.com', 'Dr. Zach Wright', 'customer', null, null],   // customer row made below
   ]
   const values = USERS.map(([e, name, role, home, cust]) => `(${sqlString(e)}, ${sqlString(name)}, '${role}', ${home ?? 'null'}, ${cust ?? 'null'})`).join(',\n')
   run(`do $$
 declare u record; uid uuid;
 begin
+  -- The demo customer (Dr. Wright orders from the shop). Its profile keeps it through Reset demo.
+  insert into public.customers (name, email, kind, city)
+  select 'Dr. Zach Wright', 'zach.wright@example.com', 'individual', 'Provo'
+  where not exists (select 1 from public.customers where name = 'Dr. Zach Wright');
   for u in select * from (values ${values}) as t(email, full_name, role, home, cust) loop
     select id into uid from auth.users where email = u.email;
     if uid is null then
@@ -93,7 +98,7 @@ begin
       update auth.users set encrypted_password = extensions.crypt(${sqlString(password)}, extensions.gen_salt('bf')) where id = uid;
     end if;
     insert into public.profiles (id, full_name, role, home_location_id, customer_id)
-    values (uid, u.full_name, u.role, u.home, u.cust)
+    values (uid, u.full_name, u.role, u.home, coalesce(u.cust, (select id from public.customers where u.role = 'customer' and name = u.full_name)))
     on conflict (id) do update set full_name = excluded.full_name, role = excluded.role,
       home_location_id = excluded.home_location_id, customer_id = excluded.customer_id;
   end loop;

@@ -128,4 +128,5 @@ export type SalesOrderLineRow = {
   backordered: number
   est_available_date: string | null
   available_elsewhere: number | null
+  short: number          // to arrive at this store to cover this line and earlier orders ahead of it
 }
