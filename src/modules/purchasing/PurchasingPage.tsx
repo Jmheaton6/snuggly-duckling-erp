@@ -1,9 +1,9 @@
 import { useState } from 'react'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { Link } from 'react-router-dom'
-import { Check, FileText, Mail, PackageCheck, Plus, Printer, Send, ShoppingCart, Wallet, X } from 'lucide-react'
+import { AlertTriangle, Check, FileText, Mail, PackageCheck, Plus, Printer, Send, ShoppingCart, Wallet, X } from 'lucide-react'
 import { must, rpc, supabase } from '../../lib/supabase'
-import { findByCode, useItems, useLocations, useSuppliers } from '../../lib/queries'
+import { findByCode, useItems, useLocations, useOutOfStock, useSuppliers, type OutOfStock } from '../../lib/queries'
 import { addDays, date, dateTime, docNo, money, qty, today } from '../../lib/format'
 import { useAuth } from '../../lib/auth'
 import { useToast } from '../../lib/toast'
@@ -109,6 +109,7 @@ export function PurchasingPage() {
   const [day, setDay] = useState(today())
   const [draft, setDraft] = useState<PoDraft | null>(null)
   const suggestions = useSuggestions()
+  const out = useOutOfStock()
   const pos = usePurchaseOrders()
   const match = TABS.find((t) => t.key === tab)!.match
   const rows = (pos.data ?? []).filter((p) => match(p.status))
@@ -131,6 +132,7 @@ export function PurchasingPage() {
         description="Every PO in one place: what to order, what's on the way, what arrived. Order sent → Received → Closed; expected date = date sent + the supplier's quoted lead time."
         actions={<Button variant="primary" onClick={() => setCreating(true)}><Plus className="size-4" />New purchase order</Button>} />
       <ErrorNote error={pos.error ?? suggestions.error} />
+      <OutOfStockCard items={out.data ?? []} pos={pos.data ?? []} suggestions={suggestions.data} onCreatePo={setDraft} onOpenPo={setOpen} />
       <Suggested suggestions={suggestions.data} onCreatePo={setDraft} />
       <div className="mb-3 flex items-end gap-1 border-b border-zinc-200">
         {view === 'list' && TABS.map((t) => (
@@ -159,6 +161,42 @@ export function PurchasingPage() {
 
 // Suggested POs due today: resale items at their reorder point (EOQ) and ingredients/packaging MRP says
 // to order now, one PO per supplier. Later ones are on the calendar.
+// Out of stock: the loud version of "order now". Each line says what is already on order (and whether it's late),
+// and Order now opens a PO for MRP's next planned quantity (ingredients, packaging) or the EOQ (resale).
+function OutOfStockCard({ items, pos, suggestions, onCreatePo, onOpenPo }: { items: OutOfStock[]; pos: Po[]; suggestions: Suggestion[]; onCreatePo: (d: PoDraft) => void; onOpenPo: (id: number) => void }) {
+  if (!items.length) return null
+  const t = today()
+  return (
+    <Card className="mb-4 border-red-300 ring-1 ring-red-200"
+      title={<span className="flex items-center gap-2 text-red-700"><AlertTriangle className="size-4" />Out of stock: order now</span>}>
+      <ul className="divide-y divide-zinc-100 text-sm">
+        {items.map((i) => {
+          const open = pos.flatMap((p) => (p.status === 'sent' || p.status === 'partial' ? p.po_lines.filter((l) => l.item_id === i.item_id && Number(l.qty_ordered) > Number(l.qty_received)).map((l) => ({ p, left: Number(l.qty_ordered) - Number(l.qty_received) })) : []))
+          const n = suggestions.find((s) => s.item_id === i.item_id)?.qty ?? Number(i.eoq ?? 0)
+          return (
+            <li key={i.item_id} className="flex items-center justify-between gap-3 py-2">
+              <span className="min-w-0">
+                <span className="font-medium">{i.name}</span> <span className="text-zinc-600">· 0 {i.uom === 'lb' ? 'lb ' : ''}{i.kind === 'component' ? 'at the warehouse' : 'at every location'} · {i.supplier_name ?? 'no supplier'}</span>
+                <span className="block text-xs text-zinc-600">
+                  {open.length === 0 ? 'Nothing on order.' : open.map(({ p, left }, k) => {
+                    const late = p.expected_date && p.expected_date < t ? Math.round((Date.parse(t) - Date.parse(p.expected_date)) / 864e5) : 0
+                    return <span key={p.id}>{k > 0 && ' · '}{qty(left, i.uom)} still open on <button className="font-medium text-gold-800 hover:underline" onClick={() => onOpenPo(p.id)}>{docNo('purchase_order', p.id)}</button>{late > 0 ? <span className="text-red-700"> · {late} days late (chase it or close it short)</span> : p.expected_date ? ` · due ${date(p.expected_date)}` : ''}</span>
+                  })}
+                </span>
+              </span>
+              {i.supplier_id && n > 0 && (
+                <Button size="sm" variant="primary" className="shrink-0 whitespace-nowrap" onClick={() => onCreatePo({ supplierId: i.supplier_id!, lines: [{ item_id: i.item_id, qty: n }] })}>
+                  <ShoppingCart className="size-3.5" />Order {qty(n, i.uom)} now
+                </Button>
+              )}
+            </li>
+          )
+        })}
+      </ul>
+    </Card>
+  )
+}
+
 function Suggested({ suggestions, onCreatePo }: { suggestions: Suggestion[]; onCreatePo: (d: PoDraft) => void }) {
   const t = today()
   const due = suggestions.filter((r) => r.day <= t)

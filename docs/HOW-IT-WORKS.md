@@ -97,6 +97,8 @@ The interactive version is the **System Map** artifact; this file is the same fa
 ## Buy
 
 ### Purchase orders
+- **Out of stock alert (Dec 1):** anything we buy that hits 0 (resale items everywhere, ingredients and packaging at the warehouse) shows in a red **Out of stock: order now** card at the top of Purchase Orders, and a red banner on the Dashboard for managers and the warehouse (`useOutOfStock`, from `v_replenishment` where on hand ≤ 0). Each line says what's already on order and whether that PO is late ("6 lb still open on PO-00181 · 28 days late: chase it or close it short"), with **Order N now**, which opens a PO for MRP's next planned quantity (ingredients, packaging) or the EOQ (resale). Why it's needed: MRP counts a late PO's open quantity as a scheduled receipt, so it won't suggest a new buy until that PO arrives or is closed short; the alert catches the stockout anyway. It's a kanban-style signal: empty bin → order card.
+- **If Wright asks** "how do you know you ran out?": the red alert on the Dashboard and Purchase Orders, the moment stock hits zero; one click starts the PO.
 - **Does:** Draft → Sent → (Partly) Received → Closed. Expected date = date sent + the supplier's quoted lead time, locked in when sent. Each receipt is compared with it.
 - **Lives:** Purchase Orders → `create_purchase_order`, `send_purchase_order`, `receive_purchase_order`, `close_`, `cancel_purchase_order`, `pay_supplier_bill`.
 - **Affects:**

@@ -1,7 +1,9 @@
 import { useQuery } from '@tanstack/react-query'
+import { Link } from 'react-router-dom'
+import { AlertTriangle } from 'lucide-react'
 import { Bar, BarChart, CartesianGrid, Legend, ResponsiveContainer, Tooltip, XAxis, YAxis } from 'recharts'
 import { must, supabase } from '../../lib/supabase'
-import { useItems, useLocations } from '../../lib/queries'
+import { useItems, useLocations, useOutOfStock } from '../../lib/queries'
 import { useAuth } from '../../lib/auth'
 import { addDays, date, money, money0, pct, today } from '../../lib/format'
 import type { DailySales } from '../../lib/types'
@@ -22,6 +24,7 @@ export function Dashboard() {
   const { profile } = useAuth()
   const manager = profile?.role === 'manager'
   const buyer = manager || profile?.role === 'warehouse'
+  const out = useOutOfStock(buyer)
   const { data: locations } = useLocations()
   const { data: items } = useItems()
   const sales = useQuery({
@@ -64,6 +67,13 @@ export function Dashboard() {
     <>
       <PageHeader title="Dashboard" description={`Today is ${date(t)}. Every figure here is computed live from posted transactions.`} />
       <ErrorNote error={sales.error ?? pipeline.error} />
+      {/* A stockout is shown here for whoever buys, and the link goes where it gets ordered. */}
+      {buyer && (out.data?.length ?? 0) > 0 && (
+        <Link to="/purchasing" className="mb-4 flex items-center justify-between gap-3 rounded-lg border border-red-300 bg-red-50 px-4 py-3 text-sm text-red-800 hover:bg-red-100">
+          <span className="flex items-center gap-2"><AlertTriangle className="size-4 shrink-0" /><b className="font-semibold">Out of stock:</b> {out.data!.map((i) => i.name).join(', ')}</span>
+          <span className="shrink-0 font-medium">Order on Purchase Orders →</span>
+        </Link>
+      )}
       {/* Money row, then operations row. Each tile opens the page that explains its number. */}
       <div className="grid grid-cols-2 gap-3 lg:grid-cols-3">
         {manager && <>

@@ -39,3 +39,14 @@ export function findByCode<T extends { barcode: string; sku: string }>(items: T[
   const upc = /^0\d{12}$/.test(code) ? code.slice(1) : code
   return items?.find((i) => i.barcode === upc || i.barcode === code || i.sku.toLowerCase() === code.toLowerCase())
 }
+
+// Things we buy that have run out (resale items everywhere, ingredients and packaging at the warehouse).
+// Shown as a red alert on Purchase Orders and the Dashboard, so a stockout is never only in a report.
+export type OutOfStock = { item_id: number; name: string; uom: string; kind: string; supplier_id: number | null; supplier_name: string | null; eoq: number | null }
+export function useOutOfStock(enabled = true) {
+  return useQuery({
+    enabled,
+    queryKey: ['stock', 'replenishment', 'out-of-stock'],
+    queryFn: () => must(supabase.from('v_replenishment').select('item_id, name, uom, kind, supplier_id, supplier_name, eoq').in('kind', ['resale', 'component']).lte('on_hand', 0).order('name')) as Promise<OutOfStock[]>,
+  })
+}
