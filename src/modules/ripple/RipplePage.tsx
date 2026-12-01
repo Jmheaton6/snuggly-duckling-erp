@@ -354,11 +354,14 @@ function useDocument(a: Activity) {
       const one = async <T,>(q: PromiseLike<{ data: T | null; error: { message: string } | null }>) => must(q) as Promise<T>
       switch (a.ref_type) {
         case 'sale': {
-          const s = await one<{ subtotal: number; discount_total: number; tax: number; total: number; cogs: number; sales_order_id: number | null; tender: string; locations: { name: string }; customers: { name: string } | null }>(
-            supabase.from('sales').select('subtotal, discount_total, tax, total, cogs, sales_order_id, tender, locations(name), customers(name)').eq('id', a.ref_id).single())
+          const s = await one<{ subtotal: number; discount_total: number; tax: number; total: number; cogs: number; sales_order_id: number | null; tender: string; locations: { name: string }; customers: { name: string } | null; sale_lines: { qty: number; items: { name: string; uom: string } }[] }>(
+            supabase.from('sales').select('subtotal, discount_total, tax, total, cogs, sales_order_id, tender, locations(name), customers(name), sale_lines(qty, items(name, uom))').eq('id', a.ref_id).single())
+          // What was sold, from the receipt lines (a box packed at the counter only shows its components in the ledger).
+          const sold = s.sale_lines.map((l) => `${qty(Number(l.qty), l.items.uom)}${l.items.uom === 'lb' ? '' : ' ×'} ${l.items.name}`)
+          const m = sold.length <= 3 ? joinAnd(sold) : `${sold.slice(0, 3).join(', ')} and ${sold.length - 3} more`
           return {
             facts: [['Store', s.locations.name], ['Customer', s.customers?.name ?? 'Walk-in'], ['Subtotal', money(s.subtotal)], ['Discounts', money(s.discount_total)], ['Tax', money(s.tax)], ['Total paid', `${money(s.total)} (${s.tender})`], ['Cost of goods', money(s.cogs)], ...(s.sales_order_id ? [['Fulfilled', docNo('sales_order', s.sales_order_id)] as [string, ReactNode]] : [])],
-            summary: (m) => <><b>{s.customers?.name ?? 'A walk-in customer'}</b> {s.sales_order_id ? <>picked up {docNo('sales_order', s.sales_order_id)}</> : 'bought'} at {s.locations.name}: {m}, <b>{money(s.total)}</b> paid by {s.tender}. Our cost for the goods was {money(s.cogs)}.</>,
+            summary: () => <><b>{s.customers?.name ?? 'A walk-in customer'}</b> {s.sales_order_id ? <>picked up {docNo('sales_order', s.sales_order_id)}</> : 'bought'} at {s.locations.name}: {m}, <b>{money(s.total)}</b> paid by {s.tender}. Our cost for the goods was {money(s.cogs)}.</>,
             open: s.sales_order_id ? ['Sales Orders', `/sales-orders?open=${s.sales_order_id}`] : undefined,
           }
         }
