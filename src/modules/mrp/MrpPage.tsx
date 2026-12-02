@@ -33,10 +33,10 @@ export function MrpPage() {
   const [weeks, setWeeks] = useState(6)
   const { plan, isLoading, error } = useMrpPlan(weeks)
   const linked = useLinkedId()
-  const [selected, setPicked] = useState<number | null>(linked ?? remembered())
+  const [selected, setPicked] = useState<number | null>(remembered())
   const setSelected = (id: number) => { setPicked(id); try { localStorage.setItem(REMEMBER, String(id)) } catch { /* private window: just don't remember */ } }
   // A new ?open= link while MRP is already open switches to that item too.
-  useEffect(() => { if (linked) setPicked(linked) }, [linked])
+  useEffect(() => { if (linked) setSelected(linked) }, [linked])   // eslint-disable-line react-hooks/exhaustive-deps
 
 
   if (isLoading) return <Spinner />
