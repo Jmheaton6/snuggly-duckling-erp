@@ -1,9 +1,9 @@
 import { useState } from 'react'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
-import { ArrowLeftRight, PackageX, RotateCcw, Trash2, Undo2, X } from 'lucide-react'
+import { AlertTriangle, ArrowLeftRight, PackageX, RotateCcw, Search, Trash2, Undo2, X } from 'lucide-react'
 import { must, rpc, supabase } from '../../lib/supabase'
-import { findByCode, useItems, useLocations, useSettings } from '../../lib/queries'
-import { dateTime, docNo, money, qty } from '../../lib/format'
+import { findByCode, useCustomers, useItems, useLocations, useSettings } from '../../lib/queries'
+import { addDays, date, dateTime, docNo, money, qty, today } from '../../lib/format'
 import { useToast } from '../../lib/toast'
 import { ScanInput } from '../../components/ScanInput'
 import { useQtyPrompt } from '../../components/QtyPrompt'
@@ -58,6 +58,7 @@ export function ReturnsPage() {
                 ))}
               </div>
             )}
+            <FindReceipt onPick={(id) => lookup(String(id))} />
           </Card>
           {saleId != null && <ReceiptReturn key={saleId} saleId={saleId} onDone={() => setSaleId((cur) => (cur === saleId ? null : cur))} />}
         </div>
@@ -152,6 +153,11 @@ function ReceiptReturn({ saleId, onDone }: { saleId: number; onDone: () => void 
           <button key={m} onClick={() => setMode(m)} className={cx('rounded px-3 py-1', mode === m ? 'bg-zinc-900 font-medium text-white' : 'text-zinc-700')}>{label}</button>
         ))}
       </div>}>
+      {(() => {
+        // The receipt promises returns within 30 days. Older ones aren't refused: the manager decides, and the screen says so.
+        const days = Math.floor((Date.parse(today()) - Date.parse(new Date(s.ts).toLocaleDateString('en-CA', { timeZone: 'America/Denver' }))) / 864e5)
+        return days > 30 && <p className="mb-3 flex items-start gap-2 rounded-md bg-gold-50 px-3 py-2 text-sm text-gold-900"><AlertTriangle className="mt-0.5 size-4 shrink-0" />Sold {days} days ago, past the 30-day return policy on the receipt. A manager can still accept it; the refund is what was paid then.</p>
+      })()}
       <table className="w-full text-sm">
         <thead><tr className="border-b border-zinc-200 text-left text-xs text-zinc-600">
           <th className="py-1.5">Item</th><th className="text-right">Bought</th><th className="text-right">Paid each</th><th className="w-24 pl-3">Return</th><th className="pl-3">Reason</th><th className="pl-3">Goes to</th>
@@ -306,5 +312,59 @@ function RecentReturns() {
     <Card title="Recent returns" padded={false}>
       {q.isLoading ? <Spinner /> : <DataTable rows={q.data ?? []} columns={columns} rowKey={(r) => r.id} dense />}
     </Card>
+  )
+}
+
+// No receipt number? Find it by customer, item, store and date, newest first.
+type Found = { id: number; ts: string; total: number; locations: { name: string }; customers: { name: string } | null; sale_lines: { qty: number; returned_qty: number; items: { name: string } }[] }
+function FindReceipt({ onPick }: { onPick: (id: number) => void }) {
+  const { data: customers } = useCustomers()
+  const { data: items } = useItems()
+  const { data: locations } = useLocations()
+  const [open, setOpen] = useState(false)
+  const [customer, setCustomer] = useState('')
+  const [item, setItem] = useState('')
+  const [store, setStore] = useState('')
+  const [from, setFrom] = useState(addDays(today(), -120))
+  const [to, setTo] = useState(today())
+  const found = useQuery({
+    enabled: open,
+    queryKey: ['sales', 'find-receipt', customer, item, store, from, to],
+    queryFn: () => {
+      let q = supabase.from('sales').select(`id, ts, total, locations(name), customers(name), sale_lines${item ? '!inner' : ''}(qty, returned_qty, item_id, items(name))`)
+        .gte('ts', `${from}T00:00:00-07:00`).lte('ts', `${to}T23:59:59-07:00`)
+      if (customer) q = q.eq('customer_id', Number(customer))
+      if (store) q = q.eq('location_id', Number(store))
+      if (item) q = q.eq('sale_lines.item_id', Number(item))
+      return must(q.order('total', { ascending: false }).order('id', { ascending: false }).limit(25)) as unknown as Promise<Found[]>
+    },
+  })
+  if (!open) return <button onClick={() => setOpen(true)} className="mt-3 inline-flex items-center gap-1.5 text-sm font-medium text-gold-800 hover:underline"><Search className="size-4" />No receipt number? Look it up by customer, item or date</button>
+  return (
+    <div className="mt-3 border-t border-zinc-100 pt-3">
+      <div className="grid gap-2 sm:grid-cols-5">
+        <Select value={customer} onChange={(e) => setCustomer(e.target.value)} aria-label="Customer"><option value="">Any customer</option>{(customers ?? []).map((c) => <option key={c.id} value={c.id}>{c.name}</option>)}</Select>
+        <Select value={item} onChange={(e) => setItem(e.target.value)} aria-label="Item"><option value="">Any item</option>{(items ?? []).filter((i) => i.kind !== 'component').map((i) => <option key={i.id} value={i.id}>{i.name}</option>)}</Select>
+        <Select value={store} onChange={(e) => setStore(e.target.value)} aria-label="Where it was sold"><option value="">Any location</option>{(locations ?? []).filter((l) => l.kind !== 'hold').map((l) => <option key={l.id} value={l.id}>{l.name}</option>)}</Select>
+        <Input type="date" value={from} max={to} onChange={(e) => setFrom(e.target.value)} aria-label="From" />
+        <Input type="date" value={to} min={from} onChange={(e) => setTo(e.target.value)} aria-label="To" />
+      </div>
+      {found.isLoading ? <Spinner /> : (found.data ?? []).length === 0 ? <p className="mt-3 text-sm text-zinc-600">No receipts match.</p> : (
+        <ul className="mt-2 max-h-80 divide-y divide-zinc-100 overflow-y-auto text-sm">
+          {found.data!.map((r) => (
+            <li key={r.id}>
+              <button onClick={() => onPick(r.id)} className="flex w-full items-start justify-between gap-3 px-1 py-2 text-left hover:bg-zinc-50">
+                <span className="min-w-0">
+                  <span className="font-medium">{docNo('sale', r.id)}</span> <span className="text-zinc-600">· {date(new Date(r.ts).toLocaleDateString('en-CA', { timeZone: 'America/Denver' }))} · {r.locations.name} · {r.customers?.name ?? 'Walk-in'}</span>
+                  <span className="block truncate text-xs text-zinc-600">{r.sale_lines.map((l) => `${qty(Number(l.qty))} × ${l.items.name}${Number(l.returned_qty) ? ` (${qty(Number(l.returned_qty))} returned)` : ''}`).join(', ')}</span>
+                </span>
+                <span className="num shrink-0 font-medium">{money(r.total)}</span>
+              </button>
+            </li>
+          ))}
+        </ul>
+      )}
+      <p className="mt-1 text-xs text-zinc-500">Biggest first, up to 25. Click one to open it.</p>
+    </div>
   )
 }
