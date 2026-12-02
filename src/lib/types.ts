@@ -130,4 +130,5 @@ export type SalesOrderLineRow = {
   available_elsewhere: number | null
   short: number          // to arrive at this store to cover this line and earlier orders ahead of it
   eta_why: string | null // where est_available_date comes from (warehouse, a PO or work order, or the ingredients)
+  to_make: number        // still to be made after warehouse stock and open POs / work orders (the Make N button)
 }

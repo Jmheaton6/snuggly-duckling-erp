@@ -270,12 +270,12 @@ await db.exec(`select adjust_stock(${mnb.id}, 3, 'COUNT', p_new_qty => 0)`)
 const gbPo = await one(`select create_purchase_order(${giftBox.supplier_id}, 3, '[{"item_id":${giftBox.id},"qty":500}]') id`)
 const gbDue = (await one(`select expected_date::text d from purchase_orders where id = ${gbPo.id}`)).d as string
 const plusDays = async (d: string, n: number) => (await one(`select ('${d}'::date + ${n})::text d`)).d as string
-const etaA = (await one(`select item_eta_plan(${mnb.id}, 60, 1) p`)).p as { date: string; why: string }
-check(etaA.date === await plusDays(gbDue, 1) && etaA.why.includes('Gift Box short 55') && etaA.why.includes(`PO-${String(gbPo.id).padStart(5, '0')}`),
+const etaA = (await one(`select item_eta_plan(${mnb.id}, 60, 1) p`)).p as { date: string; why: string; make: number }
+check(etaA.date === await plusDays(gbDue, 1) && Number(etaA.make) === 60 && etaA.why.includes('Gift Box short 55') && etaA.why.includes(`PO-${String(gbPo.id).padStart(5, '0')}`),
   `eta from materials: 60 Movie Night Box → ${etaA.date} (gift box PO due ${gbDue} + 1 day): "${etaA.why}"`)
 const wosA = (await one(`select make_work_orders(${mnb.id}, 60) w`)).w as { id: number; item: string; qty: number; due: string }[]
-const etaA2 = (await one(`select item_eta_plan(${mnb.id}, 60, 1) p`)).p as { date: string; why: string }
-check(wosA.length === 1 && wosA[0].due === etaA.date && etaA2.date === etaA.date && etaA2.why.includes(`WO-${String(wosA[0].id).padStart(5, '0')}`),
+const etaA2 = (await one(`select item_eta_plan(${mnb.id}, 60, 1) p`)).p as { date: string; why: string; make: number }
+check(wosA.length === 1 && wosA[0].due === etaA.date && etaA2.date === etaA.date && Number(etaA2.make) === 0 && etaA2.why.includes(`WO-${String(wosA[0].id).padStart(5, '0')}`),
   `make_work_orders: WO-${wosA[0]?.id} for 60 Movie Night Box due ${wosA[0]?.due}; the order's date now comes from it ("${etaA2.why}")`)
 await db.exec(`update production_orders set status = 'cancelled' where id = ${wosA[0].id};
   select adjust_stock(${giftBox.id}, 3, 'COUNT', p_new_qty => 1000); select adjust_stock(${cheddarPop.id}, 3, 'COUNT', p_new_qty => 0)`)

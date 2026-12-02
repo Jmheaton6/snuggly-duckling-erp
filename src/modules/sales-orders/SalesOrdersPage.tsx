@@ -159,10 +159,9 @@ function OrderDrawer({ order, onClose }: { order: SalesOrderRow | undefined; onC
                         })()}
                         {/* Made items and boxes: work orders at the warehouse for what the warehouse can't send, ingredients first. */}
                         {(l.kind === 'kit' || l.kind === 'made') && (() => {
+                          // N = what the estimated date says still has to be made (after warehouse stock and open work orders).
                           const open = (making.data ?? []).filter((w) => w.item_id === l.item_id)
-                          const inWork = open.reduce((t, w) => t + Number(w.qty_started ?? w.qty_planned), 0)
-                          const fromWh = order.location_id === 3 ? 0 : canMove(l.item_id, l.kind)
-                          const n = Math.ceil(Math.max(0, Number(l.short) - fromWh - inWork))
+                          const n = Math.ceil(Number(l.to_make) || 0)
                           return <>
                             {open.map((w) => <a key={w.id} href={`#/production?open=${w.id}`} className="block text-xs font-medium text-gold-800 hover:underline">Being made: {docNo('production', w.id)} · {qty(Number(w.qty_started ?? w.qty_planned))}{w.due_date ? ` due ${date(w.due_date)}` : ''}</a>)}
                             {n > 0 && canMake && (
