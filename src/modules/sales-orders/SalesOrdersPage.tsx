@@ -73,6 +73,7 @@ function OrderDrawer({ order, onClose }: { order: SalesOrderRow | undefined; onC
   const qc = useQueryClient()
   const toast = useToast()
   const { data: items } = useItems()
+  const availability = useAvailability()
   const [busy, setBusy] = useState<string | null>(null)
   const [error, setError] = useState<unknown>(null)
   const [receipt, setReceipt] = useState<number | null>(null)
@@ -93,6 +94,8 @@ function OrderDrawer({ order, onClose }: { order: SalesOrderRow | undefined; onC
     } catch (e) { setError(e) } finally { setBusy(null) }
   }
   const warehouse = (itemId: number) => items?.find((i) => i.id === itemId)?.by_location['WHSE'] ?? 0
+  // Gift boxes: packed boxes plus what the warehouse can pack from components (the transfer packs the missing ones).
+  const canMove = (itemId: number, kind: string) => kind === 'kit' ? Math.max(0, Number(availability.at(itemId, 3)?.available ?? 0)) : warehouse(itemId)
   const blocked = order.status === 'placed' && order.backordered_lines > 0
   const steps = ['placed', 'fulfilled', 'closed'] as const
   const reached = order.status === 'cancelled' ? 0 : steps.indexOf(order.status as (typeof steps)[number])
@@ -131,15 +134,17 @@ function OrderDrawer({ order, onClose }: { order: SalesOrderRow | undefined; onC
                         <Badge tone="red">{qty(l.backordered)} backordered</Badge>
                         <p className="text-xs text-zinc-700">Est. available {date(l.est_available_date)}</p>
                         {/* Moves enough for this line and any earlier orders here that claim the stock first. */}
-                        {order.location_id !== 3 && l.kind !== 'kit' && warehouse(l.item_id) > 0 && (() => {
-                          const n = Math.min(Number(l.short) || l.backordered, warehouse(l.item_id))
+                        {order.location_id !== 3 && canMove(l.item_id, l.kind) > 0 && (() => {
+                          const n = Math.min(Number(l.short) || l.backordered, canMove(l.item_id, l.kind))
+                          const pack = l.kind === 'kit' ? Math.max(0, n - Number(warehouse(l.item_id))) : 0
                           return <>
                             <Button size="sm" busy={busy === `move${l.id}`}
-                              onClick={() => act(`move${l.id}`, 'transfer_stock', { p_item_id: l.item_id, p_from_location_id: 3, p_to_location_id: order.location_id, p_qty: n, p_note: `For ${docNo('sales_order', order.id)}` },
+                              onClick={() => act(`move${l.id}`, 'transfer_stock', { p_item_id: l.item_id, p_from_location_id: 3, p_to_location_id: order.location_id, p_qty: n, p_note: `For ${docNo('sales_order', order.id)}`, p_pack_kits: l.kind === 'kit' },
                                 `Moved ${qty(n)} from the warehouse`)}>
                               <ArrowRightLeft className="size-3.5" />Move {qty(n)} from warehouse
                             </Button>
                             {n > l.backordered && <p className="text-xs text-zinc-600">{qty(n - l.backordered)} of it covers earlier orders here first</p>}
+                            {pack > 0 && <p className="text-xs text-zinc-600">Packs {qty(pack)} at the warehouse first, from components</p>}
                           </>
                         })()}
                       </div>
