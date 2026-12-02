@@ -325,7 +325,7 @@ function ShortOptions({ item, want, here, store, locations, at, customerId, cust
       <p className="font-semibold text-gold-900">{here ? `Only ${fmtQty(here)} here` : 'None here'} · customer wants {fmtQty(want)}</p>
       <div className="mt-2 space-y-2.5">
         <Option n={1} title={here ? `Buy ${fmtQty(here)} here, get the other ${fmtQty(rest)} at another store` : `Get all ${fmtQty(rest)} at another store`}>
-          {other ? <>{other.name} has {fmtQty(has(other))}. Tell the customer to pick up {here ? 'the rest' : 'them'} there.</>
+          {other ? <>{other.name} has {fmtQty(has(other))}. Tell the customer to pick {here ? 'the rest' : 'them'} up there.</>
             : stores.length ? <>Not enough at another store ({stores.map((l) => `${l.name} has ${fmtQty(has(l))}`).join(' · ')}).</> : 'No other store has it.'}
           {other && <Button size="sm" className="mt-1.5 w-full justify-center" onClick={() => onChoose({ qty: rest, plan: 'other_store', location: other.id, needsCustomer: false, label: `customer sent to ${other.name}` })}>
             {here ? `Sell ${fmtQty(here)} here, send them to ${other.name.replace(' Store', '')}` : `Send them to ${other.name.replace(' Store', '')}`}</Button>}
