@@ -380,12 +380,12 @@ function NewWoModal({ open, onClose, onCreated }: { open: boolean; onClose: () =
   const toast = useToast()
   const [itemId, setItemId] = useState('')
   const [units, setUnits] = useState('24')
-  const [loc, setLoc] = useState('')
   const [due, setDue] = useState(addDays(today(), 1))
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<unknown>(null)
   const makeable = (items ?? []).filter((i) => i.active && i.has_bom)
-  const location = locations?.find((l) => l.id === Number(loc)) ?? locations?.find((l) => l.kind === 'warehouse')
+  // Every work order is made at the Warehouse & Kitchen (create_production_order refuses any other location).
+  const location = locations?.find((l) => l.kind === 'warehouse')
   const lines = (boms ?? []).filter((b) => b.parent_id === Number(itemId)).map((b) => {
     const comp = items?.find((i) => i.id === b.component_id)
     return { ...b, comp, need: Number(units || 0) * n(b.qty_per), have: location ? comp?.by_location[location.code] ?? 0 : 0 }
@@ -413,12 +413,8 @@ function NewWoModal({ open, onClose, onCreated }: { open: boolean; onClose: () =
         </Field>
         <Field label="Quantity"><Input type="number" min="1" step="any" value={units} onChange={(e) => setUnits(e.target.value)} /></Field>
         <Field label="Due date"><Input type="date" min={today()} value={due} onChange={(e) => setDue(e.target.value)} /></Field>
-        <Field label="Location" className="sm:col-span-2">
-          <Select value={location?.id ?? ''} onChange={(e) => setLoc(e.target.value)}>
-            {(locations ?? []).filter((l) => l.kind !== 'hold').map((l) => <option key={l.id} value={l.id}>{l.name}</option>)}
-          </Select>
-        </Field>
       </div>
+      <p className="mt-2 text-xs text-zinc-600">Made at the {location?.name ?? 'Warehouse & Kitchen'}, like every work order. Its components come from there.</p>
       {lines.length > 0 && (
         <table className="mt-4 w-full text-sm">
           <thead><tr className="border-b border-zinc-200 text-left text-xs text-zinc-600"><th className="py-1.5">Component</th><th className="text-right">Per unit</th><th className="text-right">Needed</th><th className="text-right">On hand at {location?.name}</th></tr></thead>

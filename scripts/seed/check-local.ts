@@ -168,6 +168,7 @@ await db.exec(`insert into auth.users values ('00000000-0000-0000-0000-000000000
   insert into profiles (id, full_name, role) values ('00000000-0000-0000-0000-00000000000f', 'Warehouse', 'warehouse')`)
 const WH = '00000000-0000-0000-0000-00000000000f'
 const popcorn = await one(`select id from items where sku = 'SD-3002'`)
+check((await as(WH, `select create_production_order(${popcorn.id}, 24, 1, current_date + 1)`)).includes('made at the Warehouse & Kitchen'), 'a work order at a store is refused (work orders are made at the warehouse)')
 await as(WH, `select create_production_order(${popcorn.id}, 24, 3, current_date + 1)`)
 const wo = await one(`select max(id) id from production_orders`)
 check((await as(WH, `select start_production_order(${wo.id}, 24, now() + interval '2 hours')`)).includes('future'), 'production start time cannot be in the future')

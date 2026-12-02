@@ -170,7 +170,9 @@ The interactive version is the **System Map** artifact; this file is the same fa
 ## Make
 
 ### Production (work orders)
-- **Does:** Planned → In progress → Completed, or Cancelled while still planned. Any item with a bill of materials (made items and gift boxes), any location.
+- **Does:** Planned → In progress → Completed, or Cancelled while still planned. Any item with a bill of materials (made items and gift boxes), always made at the **Warehouse & Kitchen**.
+- **Where work orders are made (Dec 2, migration 0033):** New work order has no location dropdown. It says "Made at the Warehouse & Kitchen", and the components table shows on hand there. `create_production_order` refuses any other location ("Work orders are made at the Warehouse & Kitchen"), so the rule holds whichever screen calls it. MRP's and the "Make N" buttons already used the warehouse. Gift boxes packed at the register are part of `post_sale`, not a work order, so they're unchanged. Tested in `db:check` (a store work order is refused).
+- **If Wright asks** "why only the warehouse?": that's where the kitchen and the packing table are, and where ingredients and packaging are received. Stores only sell. Pinning it in the database keeps MRP's single-site record honest.
 - **Lives:** Production → `create_production_order`, `start_production_order`, `complete_production_order`, `cancel_production_order`.
 - **Affects:**
   - **Start:** issues each component (qty started × qty per unit) out of that location. Dr Work in Process / Cr Inventory.
