@@ -1,4 +1,4 @@
-import { useMemo, useState } from 'react'
+import { useMemo, useState, type ReactNode } from 'react'
 import { useQueryClient } from '@tanstack/react-query'
 import { AlertTriangle, ClipboardList, Minus, Plus, Trash2 } from 'lucide-react'
 import { must, rpc, supabase } from '../../lib/supabase'
@@ -182,7 +182,7 @@ export function PosPage() {
                       <div className="flex items-center rounded-md border border-zinc-300">
                         <button onClick={() => setQty(l.item_id, l.qty - 1)} className="px-2 py-1 text-zinc-600 hover:text-zinc-900" aria-label="Less"><Minus className="size-3.5" /></button>
                         <input type="number" min="1" inputMode="numeric" value={l.qty} aria-label={`Quantity of ${it.name}`} onFocus={(e) => e.target.select()}
-                          onChange={(e) => setQty(l.item_id, Math.floor(Number(e.target.value) || 0))} className="num w-12 border-x border-zinc-300 py-1 text-center text-sm focus:outline-none" />
+                          onChange={(e) => setQty(l.item_id, Math.floor(Number(e.target.value) || 0))} className="num w-12 border-x border-zinc-300 py-1 text-center text-sm [appearance:textfield] focus:outline-none [&::-webkit-inner-spin-button]:appearance-none [&::-webkit-outer-spin-button]:appearance-none" />
                         <button onClick={() => setQty(l.item_id, l.qty + 1)} className="px-2 py-1 text-zinc-600 hover:text-zinc-900" aria-label="More"><Plus className="size-3.5" /></button>
                       </div>
                       <label className="flex items-center gap-1 text-xs text-zinc-600">
@@ -271,6 +271,7 @@ function ShortOptions({ item, want, here, store, locations, at, customerId, cust
   const [name, setName] = useState('')
   const [phone, setPhone] = useState('')
   const rest = want - here
+  const day = (d: string) => date(d).replace(/, \d{4}$/, '')   // "Dec 2": the year only makes the line wrap
   const has = (l: Location) => Math.max(0, Number(at(item.id, l.id)?.available ?? 0))
   const stores = locations.filter((l) => l.kind === 'store' && l.id !== store && has(l) > 0).sort((a, b) => has(b) - has(a))
   const warehouse = locations.find((l) => l.kind === 'warehouse')
@@ -289,43 +290,47 @@ function ShortOptions({ item, want, here, store, locations, at, customerId, cust
       }
       await rpc('create_sales_order', { p_customer_id: cid, p_location_id: store, p_requested_date: ready, p_lines: [{ item_id: item.id, qty: rest }], p_note: fromWarehouse >= rest ? 'Rest of a register sale: ship from the warehouse' : 'Rest of a register sale' })
       await qc.invalidateQueries()
-      toast(`Pickup order placed for ${fmtQty(rest)} ${item.name}, ready ${date(ready)}${customerId ? '' : ` for ${name.trim()}`}`)
+      toast(`Pickup order placed for ${fmtQty(rest)} ${item.name}, ready ${day(ready)}${customerId ? '' : ` for ${name.trim()}`}`)
       onSetQty(here)
     } catch (e) { toast(e instanceof Error ? e.message : 'That didn\'t work', 'error') } finally { setBusy(false) }
   }
+  const input = 'h-8 w-full min-w-0 rounded-md border border-zinc-300 bg-white px-2 text-xs focus:border-gold-700 focus:outline-none'
   return (
-    <div className="mt-2 space-y-1.5 rounded-md bg-gold-50 px-2.5 py-2 text-xs text-zinc-800">
-      <p className="font-medium text-gold-900">Only {fmtQty(here)} here. The customer wants {fmtQty(want)}. Options:</p>
-      <ol className="list-decimal space-y-1.5 pl-4">
-        <li>
-          <b className="font-medium">Another store:</b>{' '}
-          {stores.length === 0 ? 'no other store has it.' : stores.map((l, k) => <span key={l.id}>{k > 0 && ' · '}{l.name} has {fmtQty(has(l))}{has(l) >= want ? ` (all ${fmtQty(want)})` : ''}</span>)}
-          {stores.some((l) => has(l) >= want) && <span className="text-zinc-600"> · send the customer there</span>}
-        </li>
-        <li className="flex items-start justify-between gap-2">
-          <span>
-            <b className="font-medium">Rest {fromWarehouse >= rest ? 'tomorrow' : 'later'}:</b>{' '}
-            {fromWarehouse >= rest
-              ? <>the warehouse has {fmtQty(fromWarehouse)}, so the other {fmtQty(rest)} can be here {date(tomorrow)} (pickup order here).</>
-              : <>the warehouse has {fmtQty(fromWarehouse)}, not enough; the other {fmtQty(rest)} should be in by {date(ready)}.</>}
-            {!customerId && (
-              <span className="mt-1.5 flex gap-1.5">
-                <input value={name} onChange={(e) => setName(e.target.value)} placeholder="Customer name" aria-label="Customer name for the pickup order"
-                  className="h-7 min-w-0 flex-1 rounded border border-zinc-300 bg-white px-2 text-xs" />
-                <input value={phone} onChange={(e) => setPhone(e.target.value)} placeholder="Phone (optional)" aria-label="Customer phone"
-                  className="h-7 w-28 rounded border border-zinc-300 bg-white px-2 text-xs" />
-              </span>
-            )}
-          </span>
-          <Button size="sm" className="shrink-0 whitespace-nowrap" disabled={!customerId && !name.trim()} busy={busy} onClick={orderRest}><ClipboardList className="size-3.5" />Order the rest</Button>
-        </li>
+    <div className="mt-2 rounded-md border border-gold-300 bg-gold-50 p-2.5 text-xs text-zinc-800">
+      <p className="font-semibold text-gold-900">Only {fmtQty(here)} here · customer wants {fmtQty(want)}</p>
+      <div className="mt-2 space-y-2.5">
+        <Option n={1} title="Send them to another store">
+          {stores.length === 0 ? 'No other store has it.' : <>{stores.map((l) => `${l.name} has ${fmtQty(has(l))}`).join(' · ')}{stores.some((l) => has(l) >= want) ? ', enough for all of it.' : '.'}</>}
+        </Option>
+        <Option n={2} title={fromWarehouse >= rest ? 'Get the rest tomorrow' : 'Order the rest'}>
+          {fromWarehouse >= rest
+            ? <>The warehouse has {fmtQty(fromWarehouse)}, so the other {fmtQty(rest)} can be here {day(tomorrow)} as a pickup order.</>
+            : <>The warehouse has only {fmtQty(fromWarehouse)}; the other {fmtQty(rest)} should be in by {day(ready)}.</>}
+          {!customerId && (
+            <div className="mt-1.5 grid grid-cols-[1fr_7.5rem] gap-1.5">
+              <input value={name} onChange={(e) => setName(e.target.value)} placeholder="Customer name" aria-label="Customer name for the pickup order" className={input} />
+              <input value={phone} onChange={(e) => setPhone(e.target.value)} placeholder="Phone (optional)" aria-label="Customer phone" className={input} />
+            </div>
+          )}
+          <Button size="sm" className="mt-1.5 w-full justify-center" disabled={!customerId && !name.trim()} busy={busy} onClick={orderRest}>
+            <ClipboardList className="size-3.5" />Order the other {fmtQty(rest)} for {day(ready)}
+          </Button>
+        </Option>
         {here > 0 && (
-          <li className="flex items-center justify-between gap-2">
-            <span><b className="font-medium">Buy what we have:</b> sell the {fmtQty(here)} here now.</span>
-            <Button size="sm" className="shrink-0" onClick={() => onSetQty(here)}>Sell {fmtQty(here)}</Button>
-          </li>
+          <Option n={3} title="Buy what we have">
+            <Button size="sm" className="mt-1 w-full justify-center" onClick={() => onSetQty(here)}>Sell the {fmtQty(here)} here now</Button>
+          </Option>
         )}
-      </ol>
+      </div>
+    </div>
+  )
+}
+
+function Option({ n, title, children }: { n: number; title: string; children: ReactNode }) {
+  return (
+    <div className="flex gap-2">
+      <span className="mt-px grid size-4 shrink-0 place-items-center rounded-full bg-gold-500 text-[10px] font-bold text-zinc-900">{n}</span>
+      <div className="min-w-0 flex-1"><p className="font-medium text-zinc-900">{title}</p><div className="text-zinc-700">{children}</div></div>
     </div>
   )
 }

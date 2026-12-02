@@ -181,7 +181,7 @@ export function ShopPage() {
                       <div className="flex items-center rounded-md border border-zinc-300">
                         <button onClick={() => setN(i.id, (cart[i.id] ?? 0) - 1)} className="px-2 py-1 text-zinc-600" aria-label="Less"><Minus className="size-3.5" /></button>
                         <input type="number" min="0" inputMode="numeric" value={cart[i.id]} aria-label={`How many ${i.name}`} onFocus={(e) => e.target.select()}
-                          onChange={(e) => setN(i.id, Math.floor(Number(e.target.value) || 0))} className="num w-12 border-x border-zinc-300 py-1 text-center text-sm focus:outline-none" />
+                          onChange={(e) => setN(i.id, Math.floor(Number(e.target.value) || 0))} className="num w-12 border-x border-zinc-300 py-1 text-center text-sm [appearance:textfield] focus:outline-none [&::-webkit-inner-spin-button]:appearance-none [&::-webkit-outer-spin-button]:appearance-none" />
                         <button onClick={() => setN(i.id, (cart[i.id] ?? 0) + 1)} className="px-2 py-1 text-zinc-600" aria-label="More"><Plus className="size-3.5" /></button>
                       </div>
                     ) : <Button size="sm" onClick={() => setN(i.id, 1)}><Plus className="size-3.5" />Add</Button>}
