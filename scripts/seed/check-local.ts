@@ -234,5 +234,26 @@ check(cashierOld.includes('Past the 30-day return policy. A manager must approve
   `return window, cashier: S-${oldLine.sale_id} (old) refused, S-${newLine.sale_id} (recent) allowed`)
 check(managerBare.includes('Enter a reason for the exception') && managerOk === 'allowed' && saved.override_reason === 'Unopened case, regular business customer' && recent.override_reason == null,
   `return window, manager: blank reason refused; with a reason allowed and saved ("${saved.override_reason}"); recent return has no override`)
+
+// Gift boxes for "the rest here tomorrow": the warehouse has fewer packed Sweet Tooth Boxes than needed, so the
+// transfer packs the missing ones there first (components out, boxes in at component cost), then moves them all.
+const kit = await one(`select id, name from items where name = 'Sweet Tooth Box'`)
+const packedBefore = Number((await one(`select stock_qty(${kit.id}, 3) n`)).n)
+const want = packedBefore + 12
+const compsBefore = await q(`select b.component_id, b.qty_per, stock_qty(b.component_id, 3) n from bom_lines b where b.parent_id = ${kit.id}`)
+const storeBefore = Number((await one(`select stock_qty(${kit.id}, 1) n`)).n)
+const kitSale = await one(`select post_sale(1, '[{"item_id":6,"qty":1}]', 0, 7) id`)
+const kitSo = await one(`select rest_of_sale(${kitSale.id}, ${kit.id}, ${want}, 'warehouse', 3, current_date + 1) id`)
+const tr = await one(`select id, qty, packed from transfers where note like 'For SO-' || lpad('${kitSo.id}', 5, '0') || '%'`)
+const packRows = await q(`select item_id, qty, unit_cost, txn_type from inventory_txns where ref_type = 'transfer' and ref_id = ${tr.id} and txn_type in ('prod_issue', 'prod_receipt')`)
+const boxIn = packRows.find((r) => r.txn_type === 'prod_receipt')!
+const compCost = packRows.filter((r) => r.txn_type === 'prod_issue').reduce((t, r) => t - Number(r.qty) * Number(r.unit_cost), 0)
+const compsUsed = compsBefore.every((c) => packRows.some((r) => r.txn_type === 'prod_issue' && r.item_id === c.component_id && Math.abs(Number(r.qty) + 12 * Number(c.qty_per)) < 1e-6))
+const compsAfter = await q(`select b.component_id, stock_qty(b.component_id, 3) n from bom_lines b where b.parent_id = ${kit.id}`)
+const compsDown = compsBefore.every((c) => Math.abs(Number(compsAfter.find((a) => a.component_id === c.component_id)!.n) - (Number(c.n) - 12 * Number(c.qty_per))) < 1e-6)
+const whAfter = Number((await one(`select stock_qty(${kit.id}, 3) n`)).n), storeAfter = Number((await one(`select stock_qty(${kit.id}, 1) n`)).n)
+check(kitSo.id != null && Number(tr.qty) === want && Number(tr.packed) === 12 && Number(boxIn.qty) === 12 && compsUsed && compsDown
+  && Math.abs(Number(boxIn.unit_cost) * 12 - compCost) < 0.01 && whAfter === 0 && storeAfter === storeBefore + want,
+  `rest_of_sale, gift boxes: ${want} ${kit.name} (warehouse had ${packedBefore} packed) → packed 12 at $${Number(boxIn.unit_cost).toFixed(4)} (= component cost), TR-${tr.id} moved ${want}, SO-${kitSo.id} placed`)
 if (fails.length) { console.error(`\n${fails.length} check(s) failed`); process.exit(1) }
 console.log('\nall checks passed')

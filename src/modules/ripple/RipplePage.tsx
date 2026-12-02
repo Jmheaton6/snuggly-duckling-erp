@@ -204,7 +204,7 @@ function Ripple({ a }: { a: Activity }) {
                   const moved = l.avg_before != null && l.avg_after != null && Number(l.avg_before) !== Number(l.avg_after)
                   return (
                     <tr key={l.id}>
-                      <td className="py-1.5">{l.item}{l.txn_type === 'sale_kit' && <span className="block text-xs text-zinc-600">used in a gift box</span>}{l.txn_type === 'prod_issue' && <span className="block text-xs text-zinc-600">issued to production</span>}</td>
+                      <td className="py-1.5">{l.item}{l.txn_type === 'sale_kit' && <span className="block text-xs text-zinc-600">used in a gift box</span>}{l.txn_type === 'prod_issue' && <span className="block text-xs text-zinc-600">{a.ref_type === 'transfer' ? 'packed into gift boxes here' : 'issued to production'}</span>}{l.txn_type === 'prod_receipt' && a.ref_type === 'transfer' && <span className="block text-xs text-zinc-600">packed here from components</span>}</td>
                       <td>{l.location}{l.location_kind === 'hold' && <span className="ml-1"><Badge tone="red">Hold</Badge></span>}</td>
                       <td className={cx('num text-right font-semibold', Number(l.qty) < 0 ? 'text-red-700' : 'text-green-700')}>{signed(Number(l.qty), (n) => qty(n, l.uom))}</td>
                       <td className="num text-right">{after == null ? '—' : <>{qty(after - Number(l.qty))} → <b>{qty(after)}</b></>}</td>
@@ -359,9 +359,9 @@ function useDocument(a: Activity) {
           // The rest of a short register line: pickup orders made for it (and the warehouse transfers that fill them).
           const rest = await must(supabase.from('sales_orders').select('id, requested_date, status, locations(name), sales_order_lines(qty, items(name))').eq('rest_of_sale_id', a.ref_id)) as unknown as
             { id: number; requested_date: string; status: string; locations: { name: string }; sales_order_lines: { qty: number; items: { name: string } }[] }[]
-          const moves = rest.length ? await must(supabase.from('transfers').select('id, qty, note, items(name), from:locations!transfers_from_location_id_fkey(name), to:locations!transfers_to_location_id_fkey(name)')
+          const moves = rest.length ? await must(supabase.from('transfers').select('id, qty, packed, note, items(name), from:locations!transfers_from_location_id_fkey(name), to:locations!transfers_to_location_id_fkey(name)')
               .or(rest.map((o) => `note.like.For ${docNo('sales_order', o.id)}*`).join(','))) as unknown as
-            { id: number; qty: number; note: string; items: { name: string }; from: { name: string }; to: { name: string } }[] : []
+            { id: number; qty: number; packed: number; note: string; items: { name: string }; from: { name: string }; to: { name: string } }[] : []
           const sentTo = (s.note ?? '').split('; ').filter((x) => x.includes('customer sent there'))
           // What was sold, from the receipt lines (a box packed at the counter only shows its components in the ledger).
           const sold = s.sale_lines.map((l) => `${qty(Number(l.qty), l.items.uom)}${l.items.uom === 'lb' ? '' : ' ×'} ${l.items.name}`)
@@ -371,7 +371,7 @@ function useDocument(a: Activity) {
             summary: () => <><b>{s.customers?.name ?? 'A walk-in customer'}</b> {s.sales_order_id ? <>picked up {docNo('sales_order', s.sales_order_id)}</> : 'bought'} at {s.locations.name}: {m}, <b>{money(s.total)}</b> paid by {s.tender}. Our cost for the goods was {money(s.cogs)}.
               {rest.map((o) => {
                 const tr = moves.find((t) => t.note.startsWith(`For ${docNo('sales_order', o.id)}`))
-                return <span key={o.id}> The rest ({o.sales_order_lines.map((l) => `${qty(Number(l.qty))} × ${l.items.name}`).join(', ')}) is on pickup order <b>{docNo('sales_order', o.id)}</b> at {o.locations.name} for {date(o.requested_date)}{tr ? <>, moved from the {tr.from.name} ({docNo('transfer', tr.id)})</> : ''}.</span>
+                return <span key={o.id}> The rest ({o.sales_order_lines.map((l) => `${qty(Number(l.qty))} × ${l.items.name}`).join(', ')}) is on pickup order <b>{docNo('sales_order', o.id)}</b> at {o.locations.name} for {date(o.requested_date)}{tr ? <>, {Number(tr.packed) ? `${qty(Number(tr.packed))} packed and ` : ''}moved from the {tr.from.name} ({docNo('transfer', tr.id)})</> : ''}.</span>
               })}
               {sentTo.map((x) => <span key={x}> The customer was sent elsewhere for the rest: {x.replace(' (customer sent there)', '')}.</span>)}</>,
             open: s.sales_order_id ? ['Sales Orders', `/sales-orders?open=${s.sales_order_id}`] : undefined,
@@ -379,7 +379,7 @@ function useDocument(a: Activity) {
             effects: [
               ...rest.map((o) => {
                 const tr = moves.find((t) => t.note.startsWith(`For ${docNo('sales_order', o.id)}`))
-                return { text: <><Badge tone="blue">Rest of this sale</Badge><span className="ml-2">{o.sales_order_lines.map((l) => `${qty(Number(l.qty))} × ${l.items.name}`).join(', ')} on <b>{docNo('sales_order', o.id)}</b>, pickup at {o.locations.name} {date(o.requested_date)}{tr ? <> · stock moved {tr.from.name} → {tr.to.name} on {docNo('transfer', tr.id)}</> : ' · waiting for the next delivery'} · {o.status}</span></>, see: ['Sales Orders', `/sales-orders?open=${o.id}`] as [string, string] }
+                return { text: <><Badge tone="blue">Rest of this sale</Badge><span className="ml-2">{o.sales_order_lines.map((l) => `${qty(Number(l.qty))} × ${l.items.name}`).join(', ')} on <b>{docNo('sales_order', o.id)}</b>, pickup at {o.locations.name} {date(o.requested_date)}{tr ? <> · {Number(tr.packed) ? `${qty(Number(tr.packed))} packed at ${tr.from.name}, ` : ''}stock moved {tr.from.name} → {tr.to.name} on {docNo('transfer', tr.id)}</> : ' · waiting for the next delivery'} · {o.status}</span></>, see: ['Sales Orders', `/sales-orders?open=${o.id}`] as [string, string] }
               }),
               ...sentTo.map((x) => ({ text: <><Badge tone="gray">Rest of this sale</Badge><span className="ml-2">{x.replace(' (customer sent there)', '')}: the cashier sent the customer there (nothing held).</span></> })),
             ],
@@ -403,11 +403,14 @@ function useDocument(a: Activity) {
           }
         }
         case 'transfer': {
-          const x = await one<{ qty: number; note: string | null; items: { name: string }; from: { name: string }; to: { name: string } }>(
-            supabase.from('transfers').select('qty, note, items(name), from:locations!transfers_from_location_id_fkey(name), to:locations!transfers_to_location_id_fkey(name)').eq('id', a.ref_id).single())
+          const x = await one<{ qty: number; packed: number; note: string | null; items: { name: string }; from: { name: string }; to: { name: string } }>(
+            supabase.from('transfers').select('qty, packed, note, items(name), from:locations!transfers_from_location_id_fkey(name), to:locations!transfers_to_location_id_fkey(name)').eq('id', a.ref_id).single())
           return {
-            facts: [['Item', x.items.name], ['Quantity', qty(x.qty)], ['From', x.from.name], ['To', x.to.name], ...(x.note ? [['Note', x.note] as [string, ReactNode]] : [])],
-            summary: () => <>Moved <b>{qty(x.qty)} × {x.items.name}</b> from {x.from.name} to {x.to.name}. The company owns the same stock, so the books don't change.</>,
+            facts: [['Item', x.items.name], ['Quantity', qty(x.qty)], ['From', x.from.name], ['To', x.to.name], ...(Number(x.packed) ? [['Packed first', `${qty(Number(x.packed))} at ${x.from.name}, from components`] as [string, ReactNode]] : []), ...(x.note ? [['Note', x.note] as [string, ReactNode]] : [])],
+            // Gift boxes the sending location didn't have packed yet are packed there first (components → boxes, same cost).
+            summary: () => Number(x.packed)
+              ? <>Packed <b>{qty(Number(x.packed))} × {x.items.name}</b> at {x.from.name} from its components, then moved <b>{qty(x.qty)}</b> to {x.to.name}. Components became boxes at the same cost and the company owns the same stock, so the books don't change.</>
+              : <>Moved <b>{qty(x.qty)} × {x.items.name}</b> from {x.from.name} to {x.to.name}. The company owns the same stock, so the books don't change.</>,
             open: ['Transfers & Counts', '/moves'],
             noBooks: 'No journal entry: the company owns the same stock, just in a different place.',
           }
