@@ -97,11 +97,16 @@ check(ratings.includes('Keep') && ratings.includes('Watch') && ratings.includes(
 const t0r = Date.now(); const rep = await q(`select * from v_replenishment order by sku`)
 console.table(rep.slice(0, 8).map((r) => ({ sku: r.sku, d: r.avg_daily, sd: r.sd_daily, L: r.lead_days, rop: r.rop, eoq: r.eoq, pos: r.position, below: r.below_rop, by: r.order_by })))
 const cola = rep.find((r) => r.sku === 'SD-1101')!
-const S = 35, Hp = 0.25, Z = 1.65
+const S = 35, Hp = 0.25, Z = ({ A: 2.33, B: 1.65, C: 1.28 } as Record<string, number>)[cola.abc_class]
 const eoqHand = Math.ceil(Math.sqrt(2 * Number(cola.avg_daily) * 365 * S / (Hp * Number(cola.avg_cost))))
 const ropHand = Number(cola.avg_daily) * Number(cola.lead_days) + Z * Number(cola.sd_daily) * Math.sqrt(Number(cola.lead_days))
 check(rep.length === 32 && Math.abs(Number(cola.eoq) - eoqHand) <= 1 && Math.abs(Number(cola.rop) - ropHand) < 0.2,
   `v_replenishment: ${rep.length} items in ${Date.now() - t0r} ms; Cola EOQ ${cola.eoq} (hand ${eoqHand}), ROP ${cola.rop} (hand ${ropHand.toFixed(1)})`)
+// ABC: classes by yearly dollar usage; A holds the top 80%, and every class appears.
+const classes = new Set(rep.map((r) => r.abc_class))
+const top = [...rep].sort((a, b) => Number(b.usage_value) - Number(a.usage_value))
+check(classes.has('A') && classes.has('B') && classes.has('C') && top[0].abc_class === 'A' && top[top.length - 1].abc_class === 'C',
+  `ABC classes ${[...classes].sort().join('/')}: top ${top[0].name} is A, bottom ${top[top.length - 1].name} is C`)
 
 // Phase 5: P&L activity, balances and top sellers agree with each other.
 const pl = await one(`select sum(debit) d, sum(credit) c,
@@ -188,5 +193,14 @@ check(JSON.stringify(before) !== JSON.stringify(changed) && JSON.stringify(befor
 await db.exec(`select post_sale(1, '[{"item_id":1,"qty":1}]')`)
 const nextId = await one(`select max(id) id from sales`)
 check(Number(nextId.id) === Number(before.sales) + 1, `ids continue after reset (next sale #${nextId.id})`)
+// Returns: one receipt line split into rows with different reasons; together they can't exceed what's left.
+const sl = await one(`select l.id, l.sale_id, l.qty - l.returned_qty as left from sale_lines l where l.qty - l.returned_qty >= 3 order by l.id desc limit 1`)
+const leftBefore = Number(sl.left)
+await q(`select process_return(${sl.sale_id}, '[{"sale_line_id":${sl.id},"qty":1,"reason_code":"CHANGED_MIND"},{"sale_line_id":${sl.id},"qty":1,"reason_code":"STALE"}]')`)
+const leftNow = await one(`select qty - returned_qty as left from sale_lines where id = ${sl.id}`)
+let overErr = ''
+try { await q(`select process_return(${sl.sale_id}, '[{"sale_line_id":${sl.id},"qty":${Number(leftNow.left)},"reason_code":"CHANGED_MIND"},{"sale_line_id":${sl.id},"qty":1,"reason_code":"STALE"}]')`) } catch (e) { overErr = String(e) }
+check(Number(leftNow.left) === leftBefore - 2 && overErr.includes('can still be returned'), `split return: 2 rows on one line (left ${leftBefore} → ${leftNow.left}); over-return across rows refused`)
+
 if (fails.length) { console.error(`\n${fails.length} check(s) failed`); process.exit(1) }
 console.log('\nall checks passed')

@@ -2,6 +2,7 @@ import { useState } from 'react'
 import { useQuery } from '@tanstack/react-query'
 import { Link } from 'react-router-dom'
 import { must, supabase } from '../../lib/supabase'
+import { useSettings } from '../../lib/queries'
 import { addDays, date, money, pct, qty, today } from '../../lib/format'
 import { DataTable, type Column } from '../../components/DataTable'
 import { Badge, Drawer, ErrorNote, MathNote, PageHeader, Spinner, cx } from '../../components/ui'
@@ -13,8 +14,10 @@ type Rep = {
   z: number; ordering_cost: number; h_pct: number; review_days: number
   on_hand: number; on_order: number; committed: number; position: number; safety_stock: number; rop: number; eoq: number | null
   order_up_to: number; periodic_qty: number; below_rop: boolean; order_by: string | null
+  abc_class: 'A' | 'B' | 'C'; usage_value: number      // class by yearly $ usage sets z (service level)
 }
 type Mode = 'rop' | 'periodic'
+const CLASS_TONE = { A: 'purple', B: 'blue', C: 'gray' } as const
 type Filter = 'now' | 'week' | 'all'
 
 export function ReplenishmentPage() {
@@ -22,6 +25,7 @@ export function ReplenishmentPage() {
   const [mode, setMode] = useState<Mode>('rop')
   const [filter, setFilter] = useState<Filter>('now')
   const [picked, setPicked] = useState<number | null>(null)
+  const settings = useSettings()
   if (q.isLoading) return <Spinner />
   const all = (q.data ?? []).map((r) => Object.fromEntries(Object.entries(r).map(([k, v]) => [k, typeof v === 'string' && /^-?\d+(\.\d+)?$/.test(v) ? Number(v) : v])) as Rep)
   // Only resale items use the reorder point. Things we make and the ingredients and packaging that go
@@ -39,6 +43,7 @@ export function ReplenishmentPage() {
 
   const columns: Column<Rep>[] = [
     { key: 'name', header: 'Item', render: (r) => <span className="font-medium">{r.name}<span className="block text-xs font-normal text-zinc-600">{r.sku} · {r.kind === 'made' ? 'Made in-house' : r.supplier_name}</span></span> },
+    { key: 'abc_class', header: 'Class', render: (r) => <span className="whitespace-nowrap"><Badge tone={CLASS_TONE[r.abc_class]}>{r.abc_class}</Badge><span className="ml-1.5 text-xs text-zinc-600">z {r.z}</span></span> },
     { key: 'avg_daily', header: 'Avg use / day', align: 'right', render: (r) => qty(r.avg_daily, r.uom) },
     { key: 'lead_days', header: 'Lead time', align: 'right', render: (r) => `${r.lead_days} ${r.lead_days === 1 ? 'day' : 'days'}` },
     { key: 'position', header: 'Inventory position', align: 'right', render: (r) => <span>{qty(r.position, r.uom)}<span className="block whitespace-nowrap text-xs text-zinc-600">{qty(r.on_hand)} + {qty(r.on_order)}{Number(r.committed) ? ` − ${qty(r.committed)}` : ''}</span></span> },
@@ -90,7 +95,8 @@ export function ReplenishmentPage() {
           <div className="flex flex-wrap gap-x-5 gap-y-1">
             <span className="w-16 font-medium text-zinc-800">Inputs</span>
             <span>d̄, σ from the last {s.n_days} days of usage</span>
-            <span>z = {s.z}</span>
+            <span>Class = share of yearly $ usage: top {pct(settings.get('abc_a_share'), 0)} A, up to {pct(settings.get('abc_b_share'), 0)} B, rest C</span>
+            <span>z by ABC class: A {settings.get('service_level_z_a')} · B {settings.get('service_level_z')} · C {settings.get('service_level_z_c')}</span>
             <span>S = {money(s.ordering_cost)} per order</span>
             <span>H = {pct(s.h_pct, 0)} of avg cost per year</span>
             {mode === 'periodic' && <span>R = {s.review_days} days</span>}
@@ -107,13 +113,13 @@ export function ReplenishmentPage() {
       <DataTable rows={rows} columns={columns} rowKey={(r) => r.item_id} onRowClick={(r) => setPicked(r.item_id)} dense noun="items"
         empty={mode === 'rop' ? 'Nothing is at or below its reorder point. Try "Order within 7 days" or "All items".' : 'Every item is at or above its order-up-to level.'} />
       <Drawer open={!!current} onClose={() => setPicked(null)} title={current?.name ?? ''} subtitle={current && `${current.sku} · ${current.kind === 'made' ? 'made in-house' : current.supplier_name}`}>
-        {current && <ItemMath r={current} mode={mode} />}
+        {current && <ItemMath r={current} mode={mode} cut={[Number(settings.get('abc_a_share') ?? 0.8), Number(settings.get('abc_b_share') ?? 0.95)]} />}
       </Drawer>
     </>
   )
 }
 
-function ItemMath({ r, mode }: { r: Rep; mode: Mode }) {
+function ItemMath({ r, mode, cut }: { r: Rep; mode: Mode; cut: [number, number] }) {
   const f = (n: number, d = 2) => n.toLocaleString('en-US', { maximumFractionDigits: d })
   return (
     <div className="space-y-3">
@@ -122,6 +128,11 @@ function ItemMath({ r, mode }: { r: Rep; mode: Mode }) {
         ['Average use per day (d̄)', f(r.avg_daily, 3)],
         ['Std. deviation per day (σ)', f(r.sd_daily, 3)],
         ['Lead time (L)', `${r.lead_days} days`],
+      ]} />
+      <MathNote title="ABC class sets the service level (z)" lines={[
+        ['Yearly dollar usage', `${f(r.annual_demand, 0)} a year × ${money(r.avg_cost)} = ${money(r.usage_value)}`],
+        ['Class', `${r.abc_class}: ${r.abc_class === 'A' ? `among the items making up the top ${pct(cut[0], 0)} of dollar usage` : r.abc_class === 'B' ? `in the next ${pct(cut[1] - cut[0], 0)} of dollar usage` : `in the last ${pct(1 - cut[1], 0)} of dollar usage`}`],
+        ['z', <b key="z">{r.z} ({r.abc_class === 'A' ? 'more' : r.abc_class === 'B' ? 'standard' : 'less'} safety stock; EOQ doesn't change)</b>],
       ]} />
       <MathNote title="Reorder point = d̄ × L + z × σ × √L" lines={[
         ['Lead-time demand', `${f(r.avg_daily, 3)} × ${r.lead_days} = ${f(r.avg_daily * r.lead_days, 1)}`],

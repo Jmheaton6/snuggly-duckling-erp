@@ -210,7 +210,18 @@ export function ShopPage() {
                           <span>{n}× {item.name}</span>
                           <span className="num">{money(n * item.price)}</span>
                         </div>
-                        {short && <p className="text-xs text-gold-800">{Math.max(0, a.available)} ready now; the rest should be in by {date(a.eta)}</p>}
+                        {short && (() => {
+                          // Options when the pickup store is short: wait for the rest, or pick up where it's in stock now.
+                          const others = pickup.filter((l) => l.id !== Number(pickupAt)).map((l) => ({ l, n: Math.max(0, avail(item.id, l.id)?.available ?? 0) })).filter((x) => x.n > 0)
+                          const all = others.filter((x) => x.n >= n)
+                          return (
+                            <div className="mt-1 space-y-0.5 text-xs">
+                              <p className="text-gold-800">{Math.max(0, a.available)} ready now at {pickup.find((l) => l.id === Number(pickupAt))?.name}; the rest should be in by {date(a.eta)}</p>
+                              {others.length > 0 && <p className="text-zinc-700">Ready today elsewhere: {others.map((x) => `${x.l.name} ${x.n}`).join(' · ')}</p>}
+                              {all.map((x) => <button key={x.l.id} onClick={() => setPickupAt(String(x.l.id))} className="block font-medium text-gold-800 hover:underline">Pick up at {x.l.name} instead: all {n} ready now</button>)}
+                            </div>
+                          )
+                        })()}
                         <button onClick={() => setN(item.id, 0)} className="text-xs text-zinc-500 hover:text-red-600">Remove</button>
                       </li>
                     )

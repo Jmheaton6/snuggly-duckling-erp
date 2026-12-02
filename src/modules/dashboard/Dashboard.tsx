@@ -8,6 +8,7 @@ import { useAuth } from '../../lib/auth'
 import { addDays, date, money, money0, pct, today } from '../../lib/format'
 import type { DailySales } from '../../lib/types'
 import { Card, ErrorNote, Kpi, PageHeader, Spinner } from '../../components/ui'
+import { FocusNow } from './FocusNow'
 
 // Chart series from the Graphite and gold design system (chart-series-1, chart-series-2).
 const SERIES = ['#52525b', '#eab308']
@@ -24,7 +25,7 @@ export function Dashboard() {
   const { profile } = useAuth()
   const manager = profile?.role === 'manager'
   const buyer = manager || profile?.role === 'warehouse'
-  const out = useOutOfStock(buyer)
+  const out = useOutOfStock(buyer && !manager)
   const { data: locations } = useLocations()
   const { data: items } = useItems()
   const sales = useQuery({
@@ -67,8 +68,9 @@ export function Dashboard() {
     <>
       <PageHeader title="Dashboard" description={`Today is ${date(t)}. Every figure here is computed live from posted transactions.`} />
       <ErrorNote error={sales.error ?? pipeline.error} />
-      {/* A stockout is shown here for whoever buys, and the link goes where it gets ordered. */}
-      {buyer && (out.data?.length ?? 0) > 0 && (
+      {/* Managers get Focus now (everything that needs attention); the warehouse gets the stockout banner. */}
+      {manager && <FocusNow />}
+      {!manager && buyer && (out.data?.length ?? 0) > 0 && (
         <Link to="/purchasing" className="mb-4 flex items-center justify-between gap-3 rounded-lg border border-red-300 bg-red-50 px-4 py-3 text-sm text-red-800 hover:bg-red-100">
           <span className="flex items-center gap-2"><AlertTriangle className="size-4 shrink-0" /><b className="font-semibold">Out of stock:</b> {out.data!.map((i) => i.name).join(', ')}</span>
           <span className="shrink-0 font-medium">Order on Purchase Orders →</span>

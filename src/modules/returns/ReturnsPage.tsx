@@ -84,7 +84,8 @@ function ReceiptReturn({ saleId, onDone }: { saleId: number; onDone: () => void 
     queryKey: ['sales', 'for-return', saleId],
     queryFn: () => must(supabase.from('sales').select('id, ts, location_id, total, tax_rate, customer_id, locations(name), customers(name), sale_lines(id, item_id, qty, unit_price, net_amount, returned_qty, items(name, sku, kind))').eq('id', saleId).maybeSingle()) as unknown as Promise<Sale | null>,
   })
-  const [picks, setPicks] = useState<Record<number, Pick>>({})
+  // Rows per receipt line: split a line to return units for different reasons (or exchange one, return another).
+  const [picks, setPicks] = useState<Record<number, Pick[]>>({})
   const [mode, setMode] = useState<'return' | 'exchange'>('return')
   const [newLines, setNewLines] = useState<{ item_id: number; qty: number }[]>([])
   const [scanMsg, setScanMsg] = useState<string | null>(null)
@@ -97,18 +98,23 @@ function ReceiptReturn({ saleId, onDone }: { saleId: number; onDone: () => void 
   const s = sale.data
   const reasonOf = (code: string) => reasons.data?.find((r) => r.code === code)
   const left = (l: SaleLine) => Number(l.qty) - Number(l.returned_qty)
-  const chosen = s.sale_lines.filter((l) => Number(picks[l.id]?.qty) > 0)
-  const set = (id: number, patch: Partial<Pick>) => setPicks((p) => ({ ...p, [id]: { qty: p[id]?.qty ?? '', reason: p[id]?.reason ?? '', ...patch } }))
+  const blank: Pick = { qty: '', reason: '' }
+  const rowsOf = (id: number) => picks[id] ?? [blank]
+  const set = (id: number, k: number, patch: Partial<Pick>) => setPicks((p) => ({ ...p, [id]: rowsOf(id).map((r, j) => (j === k ? { ...r, ...patch } : r)) }))
+  const split = (id: number) => setPicks((p) => ({ ...p, [id]: [...rowsOf(id), blank] }))
+  const unsplit = (id: number, k: number) => setPicks((p) => ({ ...p, [id]: rowsOf(id).filter((_, j) => j !== k) }))
+  const chosen = s.sale_lines.flatMap((l) => rowsOf(l.id).filter((r) => Number(r.qty) > 0).map((r) => ({ l, qty: Number(r.qty), reason: r.reason })))
+  const picked = (l: SaleLine) => rowsOf(l.id).reduce((sum, r) => sum + (Number(r.qty) || 0), 0)
 
   // Same arithmetic the database uses: refund = net paid per unit × qty; tax at the receipt's rate.
-  const refundNet = round2(chosen.reduce((sum, l) => sum + round2(Number(l.net_amount) * Number(picks[l.id].qty) / Number(l.qty)), 0))
+  const refundNet = round2(chosen.reduce((sum, c) => sum + round2(Number(c.l.net_amount) * c.qty / Number(c.l.qty)), 0))
   const refundTax = round2(refundNet * Number(s.tax_rate))
   const refundTotal = round2(refundNet + refundTax)
   const rate = Number(settings.get('tax_rate') ?? 0)
   const newSub = round2(newLines.reduce((sum, l) => sum + round2(l.qty * Number(items?.find((i) => i.id === l.item_id)?.price ?? 0)), 0))
   const newTotal = round2(newSub + round2(newSub * rate))
   const diff = round2(newTotal - refundTotal)
-  const valid = chosen.length > 0 && chosen.every((l) => picks[l.id].reason && Number(picks[l.id].qty) <= left(l)) && (mode === 'return' || newLines.length > 0)
+  const valid = chosen.length > 0 && chosen.every((c) => c.reason) && s.sale_lines.every((l) => picked(l) <= left(l)) && (mode === 'return' || newLines.length > 0)
 
   function addNew(code: string) {
     const item = findByCode(items?.filter((i) => i.kind !== 'component'), code)
@@ -123,7 +129,7 @@ function ReceiptReturn({ saleId, onDone }: { saleId: number; onDone: () => void 
   }
   async function save() {
     setBusy(true); setError(null)
-    const lines = chosen.map((l) => ({ sale_line_id: l.id, qty: Number(picks[l.id].qty), reason_code: picks[l.id].reason }))
+    const lines = chosen.map((c) => ({ sale_line_id: c.l.id, qty: c.qty, reason_code: c.reason }))
     try {
       if (mode === 'return') {
         const id = await rpc<number>('process_return', { p_sale_id: s.id, p_lines: lines })
@@ -151,30 +157,42 @@ function ReceiptReturn({ saleId, onDone }: { saleId: number; onDone: () => void 
           <th className="py-1.5">Item</th><th className="text-right">Bought</th><th className="text-right">Paid each</th><th className="w-24 pl-3">Return</th><th className="pl-3">Reason</th><th className="pl-3">Goes to</th>
         </tr></thead>
         <tbody className="divide-y divide-zinc-100">
-          {s.sale_lines.map((l) => {
-            const p = picks[l.id]
-            const r = p?.reason ? reasonOf(p.reason) : undefined
-            const over = Number(p?.qty) > left(l)
-            return (
-              <tr key={l.id} className="align-top">
-                <td className="py-2">{l.items.name}<span className="block text-xs text-zinc-500">{l.items.sku}{Number(l.returned_qty) > 0 && <span className="text-red-700"> · {qty(Number(l.returned_qty))} already returned</span>}</span></td>
-                <td className="num py-2 text-right">{qty(Number(l.qty))}</td>
-                <td className="num py-2 text-right">{money(Number(l.net_amount) / Number(l.qty))}</td>
-                <td className="py-1 pl-3">
-                  {left(l) > 0 ? <Input type="number" min="0" max={left(l)} value={p?.qty ?? ''} placeholder="0" onChange={(e) => set(l.id, { qty: e.target.value })} className={over ? 'border-red-500' : ''} /> : <span className="text-xs text-zinc-500">All returned</span>}
-                </td>
-                <td className="py-1 pl-3">
-                  {left(l) > 0 && (
-                    <Select value={p?.reason ?? ''} onChange={(e) => set(l.id, { reason: e.target.value })}>
-                      <option value="">Choose…</option>
-                      <optgroup label="Back on the shelf">{(reasons.data ?? []).filter((x) => !x.is_quality).map((x) => <option key={x.code} value={x.code}>{x.label}</option>)}</optgroup>
-                      <optgroup label="Quality problem → Returns Hold">{(reasons.data ?? []).filter((x) => x.is_quality).map((x) => <option key={x.code} value={x.code}>{x.label}</option>)}</optgroup>
-                    </Select>
-                  )}
-                </td>
-                <td className="py-2 pl-3 text-xs">{r ? (r.is_quality ? <Badge tone="red">Returns Hold</Badge> : <Badge tone="green">{s.locations.name} shelf</Badge>) : ''}</td>
-              </tr>
-            )
+          {s.sale_lines.flatMap((l) => {
+            const over = picked(l) > left(l)
+            return rowsOf(l.id).map((p, k) => {
+              const r = p.reason ? reasonOf(p.reason) : undefined
+              return (
+                <tr key={`${l.id}-${k}`} className={cx('align-top', k > 0 && 'border-t-0')}>
+                  {k === 0 ? <>
+                    <td className="py-2">{l.items.name}<span className="block text-xs text-zinc-500">{l.items.sku}{Number(l.returned_qty) > 0 && <span className="text-red-700"> · {qty(Number(l.returned_qty))} already returned</span>}</span></td>
+                    <td className="num py-2 text-right">{qty(Number(l.qty))}</td>
+                    <td className="num py-2 text-right">{money(Number(l.net_amount) / Number(l.qty))}</td>
+                  </> : <td colSpan={3} className="py-2 pl-4 text-xs text-zinc-600">↳ more {l.items.name}, another reason</td>}
+                  <td className="py-1 pl-3">
+                    {left(l) > 0 ? <>
+                      <Input type="number" min="0" max={left(l)} value={p.qty} placeholder="0" onChange={(e) => set(l.id, k, { qty: e.target.value })} className={over ? 'border-red-500' : ''} />
+                      {k === rowsOf(l.id).length - 1 && left(l) > 1 && picked(l) < left(l) && (
+                        <button onClick={() => split(l.id)} className="mt-1 text-xs font-medium text-gold-800 hover:underline" title="Return some units for a different reason">+ Split</button>
+                      )}
+                    </> : <span className="text-xs text-zinc-500">All returned</span>}
+                  </td>
+                  <td className="py-1 pl-3">
+                    {left(l) > 0 && (
+                      <div className="flex items-center gap-1">
+                        <Select value={p.reason} onChange={(e) => set(l.id, k, { reason: e.target.value })}>
+                          <option value="">Choose…</option>
+                          <optgroup label="Back on the shelf">{(reasons.data ?? []).filter((x) => !x.is_quality).map((x) => <option key={x.code} value={x.code}>{x.label}</option>)}</optgroup>
+                          <optgroup label="Quality problem → Returns Hold">{(reasons.data ?? []).filter((x) => x.is_quality).map((x) => <option key={x.code} value={x.code}>{x.label}</option>)}</optgroup>
+                        </Select>
+                        {k > 0 && <button onClick={() => unsplit(l.id, k)} className="px-1 text-zinc-500 hover:text-red-600" aria-label="Remove this row">×</button>}
+                      </div>
+                    )}
+                    {over && k === rowsOf(l.id).length - 1 && <p className="mt-1 text-xs text-red-700">Only {qty(left(l))} can still be returned</p>}
+                  </td>
+                  <td className="py-2 pl-3 text-xs">{r ? (r.is_quality ? <Badge tone="red">Returns Hold</Badge> : <Badge tone="green">{s.locations.name} shelf</Badge>) : ''}</td>
+                </tr>
+              )
+            })
           })}
         </tbody>
       </table>

@@ -1,12 +1,12 @@
 import { useMemo, useState } from 'react'
 import { useQueryClient } from '@tanstack/react-query'
-import { Minus, Plus, Trash2 } from 'lucide-react'
+import { AlertTriangle, ArrowRightLeft, ClipboardList, Minus, Plus, Trash2 } from 'lucide-react'
 import { rpc } from '../../lib/supabase'
 import { useAuth } from '../../lib/auth'
-import { findByCode, useAvailability, useCustomers, useItems, useLocations, useSettings } from '../../lib/queries'
-import { money } from '../../lib/format'
+import { findByCode, useAvailability, useBoms, useCustomers, useItems, useLocations, useSettings } from '../../lib/queries'
+import { addDays, date, money, nextOpenDay, qty as fmtQty, today } from '../../lib/format'
 import { useToast } from '../../lib/toast'
-import type { ItemOverview } from '../../lib/types'
+import type { ItemOverview, Location } from '../../lib/types'
 import { ScanInput } from '../../components/ScanInput'
 import { useQtyPrompt } from '../../components/QtyPrompt'
 import { ReceiptModal } from '../../components/Receipt'
@@ -21,6 +21,7 @@ export function PosPage() {
   const { data: locations } = useLocations()
   const { data: customers } = useCustomers()
   const availability = useAvailability()
+  const { data: boms } = useBoms()
   const settings = useSettings()
   const qc = useQueryClient()
   const toast = useToast()
@@ -46,6 +47,8 @@ export function PosPage() {
   const shown = sellable.filter((i) => (!category || i.category === category) && (!search || i.name.toLowerCase().includes(search.toLowerCase())))
   const avail = (id: number) => (store ? availability.at(id, store)?.available ?? 0 : 0)
   const inCart = (id: number) => cart.find((l) => l.item_id === id)?.qty ?? 0
+  const storeLoc = (locations ?? []).find((l) => l.id === store)
+  const onHandHere = (id: number) => Number(byId.get(id)?.by_location[storeLoc?.code ?? ''] ?? 0)
 
   const qtyPrompt = useQtyPrompt((code) => onScan(code))
   function add(item: ItemOverview, n = 1) {
@@ -86,6 +89,22 @@ export function PosPage() {
   const tax = round2((subtotal - discount) * rate)
   const total = round2(subtotal - discount + tax)
   const change = tender === 'cash' && cashGiven ? round2(Number(cashGiven) - total) : null
+
+  // Before Charge: is every line here? A line asking for more than this store has shows its options.
+  // Lines can also compete for the same stock (a box packed at the counter uses Colas, and so does a Cola line),
+  // so parts are added up across lines the way post_sale uses them: packed boxes first, then components.
+  const shortLines = cart.filter((l) => l.qty > avail(l.item_id))
+  const need = new Map<number, number>()
+  for (const l of cart) {
+    const it = byId.get(l.item_id)
+    if (!it) continue
+    if (it.kind !== 'kit') { need.set(it.id, (need.get(it.id) ?? 0) + l.qty); continue }
+    const packed = Math.min(l.qty, onHandHere(it.id))
+    need.set(it.id, (need.get(it.id) ?? 0) + packed)
+    for (const b of (boms ?? []).filter((b) => b.parent_id === it.id)) need.set(b.component_id, (need.get(b.component_id) ?? 0) + (l.qty - packed) * Number(b.qty_per))
+  }
+  const shared = shortLines.length ? [] : [...need].filter(([id, n]) => n > onHandHere(id) + 1e-9).map(([id, n]) => ({ item: byId.get(id)!, n, have: onHandHere(id) }))
+  const blocked = shortLines.length > 0 || shared.length > 0
 
   async function charge() {
     if (!store || !cart.length) return
@@ -162,7 +181,8 @@ export function PosPage() {
                     <div className="mt-1.5 flex items-center gap-2">
                       <div className="flex items-center rounded-md border border-zinc-300">
                         <button onClick={() => setQty(l.item_id, l.qty - 1)} className="px-2 py-1 text-zinc-600 hover:text-zinc-900" aria-label="Less"><Minus className="size-3.5" /></button>
-                        <span className="num w-7 text-center text-sm">{l.qty}</span>
+                        <input type="number" min="1" inputMode="numeric" value={l.qty} aria-label={`Quantity of ${it.name}`} onFocus={(e) => e.target.select()}
+                          onChange={(e) => setQty(l.item_id, Math.floor(Number(e.target.value) || 0))} className="num w-12 border-x border-zinc-300 py-1 text-center text-sm focus:outline-none" />
                         <button onClick={() => setQty(l.item_id, l.qty + 1)} className="px-2 py-1 text-zinc-600 hover:text-zinc-900" aria-label="More"><Plus className="size-3.5" /></button>
                       </div>
                       <label className="flex items-center gap-1 text-xs text-zinc-600">
@@ -172,6 +192,10 @@ export function PosPage() {
                       </label>
                       <button onClick={() => setQty(l.item_id, 0)} className="ml-auto text-zinc-500 hover:text-red-600" aria-label="Remove"><Trash2 className="size-4" /></button>
                     </div>
+                    {l.qty > avail(l.item_id) && store && (
+                      <ShortOptions item={it} want={l.qty} here={avail(l.item_id)} store={store} locations={locations ?? []} at={availability.at} customerId={customerId}
+                        onSetQty={(q) => setQty(l.item_id, q)} />
+                    )}
                   </li>
                 )
               })}
@@ -214,8 +238,12 @@ export function PosPage() {
               </Field>
             )}
             <ErrorNote error={error} />
-            <Button variant="primary" className="h-11 w-full text-base" busy={busy} disabled={!cart.length || (change != null && change < 0)} onClick={charge}>
-              Charge {money(total)}
+            {shared.map(({ item, n, have }) => (
+              <p key={item.id} className="flex gap-1.5 rounded-md bg-gold-50 px-2.5 py-2 text-xs text-gold-900"><AlertTriangle className="mt-px size-3.5 shrink-0" />
+                <span>These lines need {fmtQty(n)} {item.name} between them (boxes are packed from it too), and this store has {fmtQty(have)}. Lower a quantity first.</span></p>
+            ))}
+            <Button variant="primary" className="h-11 w-full text-base" busy={busy} disabled={!cart.length || blocked || (change != null && change < 0)} onClick={charge}>
+              {shortLines.length ? 'Fix the short lines first' : `Charge ${money(total)}`}
             </Button>
           </div>
         </Card>
@@ -223,5 +251,49 @@ export function PosPage() {
       <ReceiptModal saleId={receipt} onClose={() => setReceipt(null)} />
       {qtyPrompt.prompt}
     </>
+  )
+}
+
+// What the customer can do when they want more than this store has: take what's here, get it moved here,
+// go to another location, or order the rest for pickup (ready by the next delivery or lead time).
+function ShortOptions({ item, want, here, store, locations, at, customerId, onSetQty }: {
+  item: ItemOverview; want: number; here: number; store: number; locations: Location[]
+  at: (itemId: number, locationId: number) => { available: number; eta: string } | undefined; customerId: string; onSetQty: (q: number) => void
+}) {
+  const qc = useQueryClient()
+  const toast = useToast()
+  const [busy, setBusy] = useState<string | null>(null)
+  const rest = want - here
+  const others = locations.filter((l) => l.kind !== 'hold' && l.id !== store).map((l) => ({ l, a: Number(at(item.id, l.id)?.available ?? 0) })).filter((x) => x.a > 0).sort((a, b) => b.a - a.a)
+  const best = others[0]
+  const eta = at(item.id, store)?.eta
+  const ready = nextOpenDay(eta && eta > today() ? eta : addDays(today(), 1))
+  async function run(key: string, fn: string, args: Record<string, unknown>, done: string, after: () => void) {
+    setBusy(key)
+    try { await rpc(fn, args); await qc.invalidateQueries(); toast(done); after() } catch (e) { toast(e instanceof Error ? e.message : 'That didn\'t work', 'error') } finally { setBusy(null) }
+  }
+  return (
+    <div className="mt-2 space-y-1.5 rounded-md bg-gold-50 px-2.5 py-2 text-xs text-zinc-800">
+      <p className="font-medium text-gold-900">Only {fmtQty(here)} here. {fmtQty(rest)} more needed:</p>
+      <ul className="space-y-1">
+        {here > 0 && <li className="flex items-center justify-between gap-2"><span>Sell the {fmtQty(here)} we have now</span><Button size="sm" onClick={() => onSetQty(here)}>Sell {fmtQty(here)}</Button></li>}
+        {others.length > 0 && (
+          <li className="flex items-center justify-between gap-2">
+            <span>{others.map((o) => `${o.l.name.replace(' & Kitchen', '')} has ${fmtQty(o.a)}`).join(' · ')}</span>
+            {item.kind !== 'kit' && best && <Button size="sm" className="shrink-0 whitespace-nowrap" busy={busy === 'move'}
+              onClick={() => run('move', 'transfer_stock', { p_item_id: item.id, p_from_location_id: best.l.id, p_to_location_id: store, p_qty: Math.min(rest, best.a), p_note: 'For a sale at the register' },
+                `Moved ${fmtQty(Math.min(rest, best.a))} ${item.name} here from ${best.l.name}`, () => {})}>
+              <ArrowRightLeft className="size-3.5" />Move {fmtQty(Math.min(rest, best.a))} here</Button>}
+          </li>
+        )}
+        <li className="flex items-center justify-between gap-2">
+          <span>Pickup order for the other {fmtQty(rest)}: ready about {date(ready)} (next delivery or lead time){!customerId && ' · pick the customer below first'}</span>
+          <Button size="sm" className="shrink-0 whitespace-nowrap" disabled={!customerId} busy={busy === 'so'}
+            onClick={() => run('so', 'create_sales_order', { p_customer_id: Number(customerId), p_location_id: store, p_requested_date: ready, p_lines: [{ item_id: item.id, qty: rest }] },
+              `Pickup order placed for ${fmtQty(rest)} ${item.name}, ready about ${date(ready)}`, () => onSetQty(here))}>
+            <ClipboardList className="size-3.5" />Order the rest</Button>
+        </li>
+      </ul>
+    </div>
   )
 }
