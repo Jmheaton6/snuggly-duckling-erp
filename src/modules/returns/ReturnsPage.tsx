@@ -5,6 +5,7 @@ import { must, rpc, supabase } from '../../lib/supabase'
 import { findByCode, useCustomers, useItems, useLocations, useSettings } from '../../lib/queries'
 import { addDays, date, dateTime, docNo, money, qty, today } from '../../lib/format'
 import { useToast } from '../../lib/toast'
+import { useAuth } from '../../lib/auth'
 import { ScanInput } from '../../components/ScanInput'
 import { useQtyPrompt } from '../../components/QtyPrompt'
 import { DataTable, type Column } from '../../components/DataTable'
@@ -79,6 +80,7 @@ function ReceiptReturn({ saleId, onDone }: { saleId: number; onDone: () => void 
   const qc = useQueryClient()
   const toast = useToast()
   const settings = useSettings()
+  const { profile } = useAuth()
   const reasons = useReturnReasons()
   const { data: items } = useItems()
   const sale = useQuery({
@@ -92,6 +94,7 @@ function ReceiptReturn({ saleId, onDone }: { saleId: number; onDone: () => void 
   const [scanMsg, setScanMsg] = useState<string | null>(null)
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<unknown>(null)
+  const [override, setOverride] = useState('')
   const qtyPrompt = useQtyPrompt((code) => addNew(code))
 
   if (sale.isLoading) return <Spinner />
@@ -115,7 +118,14 @@ function ReceiptReturn({ saleId, onDone }: { saleId: number; onDone: () => void 
   const newSub = round2(newLines.reduce((sum, l) => sum + round2(l.qty * Number(items?.find((i) => i.id === l.item_id)?.price ?? 0)), 0))
   const newTotal = round2(newSub + round2(newSub * rate))
   const diff = round2(newTotal - refundTotal)
+  // Return window (Settings), counted in calendar days the way process_return counts them. Past it, only a manager
+  // can take the return, with a reason for the exception; a cashier sees why and the button stays off.
+  const windowDays = Number(settings.get('return_window_days') ?? 30)
+  const days = Math.floor((Date.parse(today()) - Date.parse(new Date(s.ts).toLocaleDateString('en-CA', { timeZone: 'America/Denver' }))) / 864e5)
+  const late = days > windowDays
+  const manager = profile?.role === 'manager'
   const valid = chosen.length > 0 && chosen.every((c) => c.reason) && s.sale_lines.every((l) => picked(l) <= left(l)) && (mode === 'return' || newLines.length > 0)
+    && (!late || (manager && override.trim() !== ''))
 
   function addNew(code: string) {
     const item = findByCode(items?.filter((i) => i.kind !== 'component'), code)
@@ -133,11 +143,11 @@ function ReceiptReturn({ saleId, onDone }: { saleId: number; onDone: () => void 
     const lines = chosen.map((c) => ({ sale_line_id: c.l.id, qty: c.qty, reason_code: c.reason }))
     try {
       if (mode === 'return') {
-        const id = await rpc<number>('process_return', { p_sale_id: s.id, p_lines: lines })
+        const id = await rpc<number>('process_return', { p_sale_id: s.id, p_lines: lines, p_override_reason: late ? override.trim() : null })
         toast(`${docNo('return', id)}: refunded ${money(refundTotal)}`)
         onDone()
       } else {
-        const r = await rpc<{ return_id: number; sale_id: number; customer_pays: number }>('process_exchange', { p_sale_id: s.id, p_return_lines: lines, p_new_lines: newLines })
+        const r = await rpc<{ return_id: number; sale_id: number; customer_pays: number }>('process_exchange', { p_sale_id: s.id, p_return_lines: lines, p_new_lines: newLines, p_override_reason: late ? override.trim() : null })
         toast(`Exchange ${docNo('return', r.return_id)} + ${docNo('sale', r.sale_id)}: ${r.customer_pays >= 0 ? `customer pays ${money(r.customer_pays)}` : `refund ${money(-r.customer_pays)}`}`)
         onDone()
       }
@@ -153,11 +163,18 @@ function ReceiptReturn({ saleId, onDone }: { saleId: number; onDone: () => void 
           <button key={m} onClick={() => setMode(m)} className={cx('rounded px-3 py-1', mode === m ? 'bg-zinc-900 font-medium text-white' : 'text-zinc-700')}>{label}</button>
         ))}
       </div>}>
-      {(() => {
-        // The receipt promises returns within 30 days. Older ones aren't refused: the manager decides, and the screen says so.
-        const days = Math.floor((Date.parse(today()) - Date.parse(new Date(s.ts).toLocaleDateString('en-CA', { timeZone: 'America/Denver' }))) / 864e5)
-        return days > 30 && <p className="mb-3 flex items-start gap-2 rounded-md bg-gold-50 px-3 py-2 text-sm text-gold-900"><AlertTriangle className="mt-0.5 size-4 shrink-0" />Sold {days} days ago, past the 30-day return policy on the receipt. A manager can still accept it; the refund is what was paid then.</p>
-      })()}
+      {late && (manager ? (
+        <div className="mb-3 rounded-md bg-gold-50 px-3 py-2 text-sm text-gold-900">
+          <p className="flex items-start gap-2"><AlertTriangle className="mt-0.5 size-4 shrink-0" />Sold {days} days ago, past the {windowDays}-day return policy. As a manager you can still accept it; the reason is saved on the return.</p>
+          <label className="mt-2 block text-xs font-medium text-zinc-800">Reason for exception (required)
+            <textarea value={override} onChange={(e) => setOverride(e.target.value)} rows={2} placeholder="e.g. Unopened, long-time business customer"
+              className="mt-1 block w-full rounded-md border border-zinc-300 bg-white px-2.5 py-1.5 text-sm font-normal text-zinc-900 focus:border-gold-700 focus:outline-none" />
+          </label>
+        </div>
+      ) : (
+        <p className="mb-3 flex items-start gap-2 rounded-md bg-red-50 px-3 py-2 text-sm text-red-800"><AlertTriangle className="mt-0.5 size-4 shrink-0" />
+          <span>Sold {days} days ago. <b className="font-semibold">Past the {windowDays}-day return policy. A manager must approve this return.</b></span></p>
+      ))}
       <table className="w-full text-sm">
         <thead><tr className="border-b border-zinc-200 text-left text-xs text-zinc-600">
           <th className="py-1.5">Item</th><th className="text-right">Bought</th><th className="text-right">Paid each</th><th className="w-24 pl-3">Return</th><th className="pl-3">Reason</th><th className="pl-3">Goes to</th>

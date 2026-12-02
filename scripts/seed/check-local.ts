@@ -215,5 +215,24 @@ const noneRow = await one(`select o.customer_id, o.location_id, o.rest_of_sale_i
   from sales_orders o where o.id = ${soNone.id}`)
 check(Number(noneRow.customer_id) === 7 && Number(noneRow.location_id) === 1 && noneRow.rest_of_sale_id == null && Number(noneRow.tr) === 1,
   `rest_of_sale with none here: SO-${soNone.id} for customer 7 at store 1, no sale, 1 transfer ("${noneRow.note}")`)
+
+// Return window (Settings, 30 days): past it a cashier is refused; a manager needs a reason, saved on the return.
+const MANAGER = '00000000-0000-0000-0000-00000000000d'
+await db.exec(`insert into auth.users values ('${MANAGER}', 'm@x'); insert into profiles (id, full_name, role) values ('${MANAGER}', 'Manager', 'manager')`)
+const lineAt = (where: string) => one(`select l.id, l.sale_id from sale_lines l join sales s on s.id = l.sale_id
+  where l.qty - l.returned_qty >= 1 and ${where} order by s.ts desc limit 1`)
+const oldLine = await lineAt(`local_date(s.ts) < local_date(now()) - setting('return_window_days')::int`)
+const newLine = await lineAt(`local_date(s.ts) >= local_date(now()) - 5`)
+const ret = (l: Record<string, unknown>, reason?: string) => `select process_return(${l.sale_id}, '[{"sale_line_id":${l.id},"qty":1,"reason_code":"CHANGED_MIND"}]'${reason == null ? '' : `, p_override_reason => '${reason}'`})`
+const cashierOld = await as(CASHIER, ret(oldLine))
+const cashierNew = await as(CASHIER, ret(newLine))
+const managerBare = await as(MANAGER, ret(oldLine, '  '))
+const managerOk = await as(MANAGER, ret(oldLine, 'Unopened case, regular business customer'))
+const saved = await one(`select override_reason from returns where sale_id = ${oldLine.sale_id} order by id desc limit 1`)
+const recent = await one(`select override_reason from returns where sale_id = ${newLine.sale_id} order by id desc limit 1`)
+check(cashierOld.includes('Past the 30-day return policy. A manager must approve this return.') && cashierNew === 'allowed',
+  `return window, cashier: S-${oldLine.sale_id} (old) refused, S-${newLine.sale_id} (recent) allowed`)
+check(managerBare.includes('Enter a reason for the exception') && managerOk === 'allowed' && saved.override_reason === 'Unopened case, regular business customer' && recent.override_reason == null,
+  `return window, manager: blank reason refused; with a reason allowed and saved ("${saved.override_reason}"); recent return has no override`)
 if (fails.length) { console.error(`\n${fails.length} check(s) failed`); process.exit(1) }
 console.log('\nall checks passed')
