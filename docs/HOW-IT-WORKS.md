@@ -195,6 +195,7 @@ The interactive version is the **System Map** artifact; this file is the same fa
 ## Plan
 
 ### MRP
+- **Remembers your item (Dec 2):** the MRP record reopens on the item you last looked at, even after leaving the page or reloading (saved in this browser only; a Ripple link to an item still opens that one).
 - **Layout (Dec 1):** three numbered steps on top (master schedule → MRP record → planned orders); the MRP record comes first, each row with its plain meaning (gross requirements · total needed, projected on hand · left at week end, net requirements · still short, planned order releases · when to place them); planned orders are grouped by the week to place them, week 1 open.
 - **Lives:** MRP page; `src/modules/mrp/engine.ts` uses the Chapter 10 record formulas (`npm run test:mrp` checks it against the slide problems).
 - **Does:** master schedule → gross requirements by week → net against on hand and scheduled receipts → lot size (L4L or FOQ; L4L rounds up to whole units unless sold by weight) → release offset by lead time → each parent's releases become its components' gross requirements, level by level.
