@@ -1,5 +1,6 @@
 import { useQuery } from '@tanstack/react-query'
 import { must, rpc, supabase } from './supabase'
+import { date, docNo, today } from './format'
 import type { Availability, BomLine, Customer, ItemOverview, Location, Setting, Supplier } from './types'
 
 // Shared lookups used across modules. Realtime invalidation keeps them fresh.
@@ -40,13 +41,43 @@ export function findByCode<T extends { barcode: string; sku: string }>(items: T[
   return items?.find((i) => i.barcode === upc || i.barcode === code || i.sku.toLowerCase() === code.toLowerCase())
 }
 
-// Things we buy that have run out (resale items everywhere, ingredients and packaging at the warehouse).
-// Shown as a red alert on Purchase Orders and the Dashboard, so a stockout is never only in a report.
-export type OutOfStock = { item_id: number; name: string; uom: string; kind: string; supplier_id: number | null; supplier_name: string | null; eoq: number | null }
+// Things we buy that have run out (resale items everywhere, ingredients and packaging at the warehouse), each with
+// what's already on order. Three cases, worst first, worded the same on Purchase Orders, Focus now and the Dashboard:
+//   late:     on order, but every open PO for it is past its expected date → chase it, or close it short and reorder
+//   none:     nothing on order → order now
+//   on_order: an open PO is still on time → just wait (ordering again would double-order)
+// MRP trusts open POs, even late ones, so it won't double-order; this shows which empty shelves need a decision.
+export type OpenPoLine = { po_id: number; status: string; left: number; expected_date: string | null; late: number }
+export type OutOfStock = {
+  item_id: number; name: string; uom: string; kind: string; supplier_id: number | null; supplier_name: string | null; eoq: number | null
+  open: OpenPoLine[]; state: 'late' | 'none' | 'on_order'
+}
+const OUT_ORDER = { late: 0, none: 1, on_order: 2 }
 export function useOutOfStock(enabled = true) {
   return useQuery({
     enabled,
-    queryKey: ['stock', 'replenishment', 'out-of-stock'],
-    queryFn: () => must(supabase.from('v_replenishment').select('item_id, name, uom, kind, supplier_id, supplier_name, eoq').in('kind', ['resale', 'component']).lte('on_hand', 0).order('name')) as Promise<OutOfStock[]>,
+    queryKey: ['stock', 'replenishment', 'purchase_orders', 'out-of-stock'],
+    queryFn: async () => {
+      const t = today()
+      const out = await must(supabase.from('v_replenishment').select('item_id, name, uom, kind, supplier_id, supplier_name, eoq').in('kind', ['resale', 'component']).lte('on_hand', 0).order('name')) as Omit<OutOfStock, 'open' | 'state'>[]
+      if (!out.length) return [] as OutOfStock[]
+      const lines = await must(supabase.from('po_lines').select('item_id, qty_ordered, qty_received, purchase_orders!inner(id, status, expected_date)')
+        .in('purchase_orders.status', ['sent', 'partial']).in('item_id', out.map((i) => i.item_id))) as unknown as
+        { item_id: number; qty_ordered: number; qty_received: number; purchase_orders: { id: number; status: string; expected_date: string | null } }[]
+      return out.map((i): OutOfStock => {
+        const open = lines.filter((l) => l.item_id === i.item_id && Number(l.qty_ordered) > Number(l.qty_received)).map((l) => ({
+          po_id: l.purchase_orders.id, status: l.purchase_orders.status, left: Number(l.qty_ordered) - Number(l.qty_received), expected_date: l.purchase_orders.expected_date,
+          late: l.purchase_orders.expected_date && l.purchase_orders.expected_date < t ? Math.round((Date.parse(t) - Date.parse(l.purchase_orders.expected_date)) / 864e5) : 0,
+        })).sort((a, b) => (a.expected_date ?? '').localeCompare(b.expected_date ?? ''))
+        return { ...i, open, state: !open.length ? 'none' : open.some((o) => !o.late) ? 'on_order' : 'late' }
+      }).sort((a, b) => OUT_ORDER[a.state] - OUT_ORDER[b.state] || a.name.localeCompare(b.name))
+    },
   })
+}
+// The short status for one out-of-stock item: "nothing on order" · "on order, due Dec 5" · "PO-00181 is 28 days late".
+export function outOfStockStatus(i: OutOfStock) {
+  if (i.state === 'none') return 'nothing on order'
+  if (i.state === 'late') return `${docNo('purchase_order', i.open[0].po_id)} is ${i.open[0].late} days late`
+  const next = i.open.find((o) => !o.late)!
+  return `on order, due ${next.expected_date ? date(next.expected_date).replace(/, \d{4}$/, '') : 'soon'}`
 }

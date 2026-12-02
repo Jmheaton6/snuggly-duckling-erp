@@ -3,7 +3,7 @@ import { useQuery } from '@tanstack/react-query'
 import { Link } from 'react-router-dom'
 import { ArrowRight, CircleCheck } from 'lucide-react'
 import { must, supabase } from '../../lib/supabase'
-import { useBoms, useItems, useLocations, useOutOfStock } from '../../lib/queries'
+import { outOfStockStatus, useBoms, useItems, useLocations, useOutOfStock } from '../../lib/queries'
 import { date, docNo, money, pct, qty, today } from '../../lib/format'
 import { useMrpPlan } from '../mrp/useMrpPlan'
 import { Card, Spinner, cx } from '../../components/ui'
@@ -41,11 +41,21 @@ export function FocusNow() {
   const name = (id: number) => items?.find((i) => i.id === id)?.name ?? 'Item'
   const lines: Line[] = []
 
-  for (const i of out.data ?? []) lines.push({ tone: 'red', text: <><b>{i.name}</b> is out of stock{i.kind === 'component' ? ' at the warehouse' : ''}.</>, to: '/purchasing', act: 'Order it' })
-  if (d?.pos.length) {
-    const p = d.pos[0]
+  // Out of stock: a late PO or nothing on order is red (needs a decision); on order and on time is amber (just wait).
+  const outLine = (i: NonNullable<typeof out.data>[number]): Line => ({
+    tone: i.state === 'on_order' ? 'amber' : 'red',
+    text: <><b>{i.name}</b> is out of stock{i.kind === 'component' ? ' at the warehouse' : ''} · {outOfStockStatus(i)}.</>,
+    to: i.state === 'none' ? '/purchasing' : `/purchasing?open=${i.open[0].po_id}`,
+    act: i.state === 'none' ? 'Order it' : 'Open PO',
+  })
+  for (const i of (out.data ?? []).filter((x) => x.state !== 'on_order')) lines.push(outLine(i))
+  // Late POs already named on an out-of-stock line aren't repeated here.
+  const named = new Set((out.data ?? []).filter((x) => x.state === 'late').flatMap((x) => x.open.map((o) => o.po_id)))
+  const latePos = (d?.pos ?? []).filter((p) => !named.has(p.id))
+  if (latePos.length) {
+    const p = latePos[0]
     const days = Math.round((Date.parse(t) - Date.parse(p.expected_date)) / 864e5)
-    lines.push({ tone: 'red', text: <>{d.pos.length === 1 ? <><b>{docNo('purchase_order', p.id)}</b> from {p.suppliers.name} is {days} days late</> : <><b>{d.pos.length} POs are late</b>; the oldest, {docNo('purchase_order', p.id)} from {p.suppliers.name}, by {days} days</>}. Chase it or close it short.</>, to: `/purchasing?open=${p.id}`, act: 'Open PO' })
+    lines.push({ tone: 'red', text: <>{latePos.length === 1 ? <><b>{docNo('purchase_order', p.id)}</b> from {p.suppliers.name} is {days} days late</> : <><b>{latePos.length} POs are late</b>; the oldest, {docNo('purchase_order', p.id)} from {p.suppliers.name}, by {days} days</>}. Chase it or close it short.</>, to: `/purchasing?open=${p.id}`, act: 'Open PO' })
   }
   if (d?.sos.length) lines.push({ tone: 'red', text: <><b>{d.sos.length} pickup order{d.sos.length === 1 ? ' is' : 's are'} past the pickup date</b> ({list(d.sos.map((o) => `${docNo('sales_order', o.id)} ${o.customer_name}`))}).</>, to: '/sales-orders', act: 'Sales Orders' })
   const pastDue = (mrp.plan ? mrp.plan.order.flatMap((id) => mrp.plan!.records.get(id)!.orders) : []).filter((o) => o.pastDue)
@@ -58,6 +68,7 @@ export function FocusNow() {
     const code = locations?.find((l) => l.id === w.location_id)?.code ?? ''
     return (boms ?? []).filter((b) => b.parent_id === w.item_id).some((b) => Number(items?.find((i) => i.id === b.component_id)?.by_location[code] ?? 0) < Number(w.qty_planned) * Number(b.qty_per) - 1e-9)
   })
+  for (const i of (out.data ?? []).filter((x) => x.state === 'on_order')) lines.push(outLine(i))
   if (short.length) lines.push({ tone: 'amber', text: <><b>{short.length} work order{short.length === 1 ? ' is' : 's are'} short on materials</b> ({list(short.map((w) => `${docNo('production', w.id)} ${w.items.name}`))}).</>, to: `/production?open=${short[0].id}`, act: 'Open it' })
   if (d?.rop.length) lines.push({ tone: 'amber', text: <><b>{d.rop.length} item{d.rop.length === 1 ? ' is' : 's are'} at the reorder point</b>: {list(d.rop.map((r) => r.name))}. Order the EOQ.</>, to: '/purchasing', act: 'Purchase Orders' })
   if (d?.backorders.length) {

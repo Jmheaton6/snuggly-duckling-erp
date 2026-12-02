@@ -214,5 +214,11 @@ const linked = await one(`select o.rest_of_sale_id, s.note, (select count(*) fro
   from sales_orders o join sales s on s.id = o.rest_of_sale_id where o.id = ${so1.id}`)
 check(Number(linked.rest_of_sale_id) === Number(rs1.id) && Number(linked.tr) === 1 && String(linked.note).includes('shipped from') && String(linked.note).includes('customer sent there'),
   `rest_of_sale: SO-${so1.id} linked to sale #${rs1.id} with its warehouse transfer; sale note "${linked.note}"`)
+// None here at all: no sale, just the pickup order (customer and store passed in) and the warehouse transfer.
+const soNone = await one(`select rest_of_sale(null, 6, 4, 'warehouse', 3, current_date + 1, 7, 1) id`)
+const noneRow = await one(`select o.customer_id, o.location_id, o.rest_of_sale_id, o.note, (select count(*) from transfers t where t.note like 'For SO-' || lpad(o.id::text, 5, '0') || '%') tr
+  from sales_orders o where o.id = ${soNone.id}`)
+check(Number(noneRow.customer_id) === 7 && Number(noneRow.location_id) === 1 && noneRow.rest_of_sale_id == null && Number(noneRow.tr) === 1,
+  `rest_of_sale with none here: SO-${soNone.id} for customer 7 at store 1, no sale, 1 transfer ("${noneRow.note}")`)
 if (fails.length) { console.error(`\n${fails.length} check(s) failed`); process.exit(1) }
 console.log('\nall checks passed')

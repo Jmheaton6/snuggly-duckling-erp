@@ -161,34 +161,71 @@ export function PurchasingPage() {
 
 // Suggested POs due today: resale items at their reorder point (EOQ) and ingredients/packaging MRP says
 // to order now, one PO per supplier. Later ones are on the calendar.
-// Out of stock: the loud version of "order now". Each line says what is already on order (and whether it's late),
-// and Order now opens a PO for MRP's next planned quantity (ingredients, packaging) or the EOQ (resale).
+// Out of stock, split three ways (see useOutOfStock), worst first:
+//   PO late (red):         Open PO to chase it, or Close short & reorder (the late PO closes, a new PO opens), or Order more now
+//   nothing on order (red): Order N now (MRP's next planned quantity for ingredients/packaging, the EOQ for resale)
+//   on order, on time (amber): Open PO only; we just wait
 function OutOfStockCard({ items, pos, suggestions, onCreatePo, onOpenPo }: { items: OutOfStock[]; pos: Po[]; suggestions: Suggestion[]; onCreatePo: (d: PoDraft) => void; onOpenPo: (id: number) => void }) {
+  const qc = useQueryClient()
+  const toast = useToast()
+  const [confirming, setConfirming] = useState<number | null>(null)
+  const [busy, setBusy] = useState<number | null>(null)
   if (!items.length) return null
-  const t = today()
+  // Close the late PO(s) short with the existing functions (partly received → close; nothing received → cancel), then open the new PO.
+  async function closeAndReorder(i: OutOfStock, n: number) {
+    setBusy(i.item_id)
+    try {
+      for (const o of i.open) await rpc(o.status === 'partial' ? 'close_purchase_order' : 'cancel_purchase_order', { p_po_id: o.po_id })
+      await qc.invalidateQueries()
+      toast(`${i.open.map((o) => docNo('purchase_order', o.po_id)).join(', ')} closed short`)
+      if (i.supplier_id && n > 0) onCreatePo({ supplierId: i.supplier_id, lines: [{ item_id: i.item_id, qty: n }] })
+    } catch (e) { toast(e instanceof Error ? e.message : 'That didn\'t work', 'error') } finally { setBusy(null); setConfirming(null) }
+  }
   return (
     <Card className="mb-4 border-red-300 ring-1 ring-red-200"
-      title={<span className="flex items-center gap-2 text-red-700"><AlertTriangle className="size-4" />Out of stock: order now</span>}>
+      title={<span className="flex items-center gap-2 text-red-700"><AlertTriangle className="size-4" />Out of stock</span>}
+      actions={<span className="text-xs text-zinc-600">Late POs first, then nothing on order, then on order</span>}>
       <ul className="divide-y divide-zinc-100 text-sm">
         {items.map((i) => {
-          const open = pos.flatMap((p) => (p.status === 'sent' || p.status === 'partial' ? p.po_lines.filter((l) => l.item_id === i.item_id && Number(l.qty_ordered) > Number(l.qty_received)).map((l) => ({ p, left: Number(l.qty_ordered) - Number(l.qty_received) })) : []))
           const n = suggestions.find((s) => s.item_id === i.item_id)?.qty ?? Number(i.eoq ?? 0)
+          const where = i.kind === 'component' ? 'at the warehouse' : 'at every location'
+          const order = (label: string, small = false) => i.supplier_id && n > 0 && (
+            <Button size="sm" variant={small ? 'ghost' : 'primary'} className="shrink-0 whitespace-nowrap" onClick={() => onCreatePo({ supplierId: i.supplier_id!, lines: [{ item_id: i.item_id, qty: n }] })}>
+              {!small && <ShoppingCart className="size-3.5" />}{label}
+            </Button>
+          )
+          const openPo = (id: number) => <Button size="sm" className="shrink-0 whitespace-nowrap" onClick={() => onOpenPo(id)}>Open {docNo('purchase_order', id)}</Button>
+          const other = (o: OutOfStock['open'][number]) => pos.find((p) => p.id === o.po_id)?.po_lines.some((l) => l.item_id !== i.item_id)
           return (
-            <li key={i.item_id} className="flex items-center justify-between gap-3 py-2">
-              <span className="min-w-0">
-                <span className="font-medium">{i.name}</span> <span className="text-zinc-600">· 0 {i.uom === 'lb' ? 'lb ' : ''}{i.kind === 'component' ? 'at the warehouse' : 'at every location'} · {i.supplier_name ?? 'no supplier'}</span>
-                <span className="block text-xs text-zinc-600">
-                  {open.length === 0 ? 'Nothing on order.' : open.map(({ p, left }, k) => {
-                    const late = p.expected_date && p.expected_date < t ? Math.round((Date.parse(t) - Date.parse(p.expected_date)) / 864e5) : 0
-                    return <span key={p.id}>{k > 0 && ' · '}{qty(left, i.uom)} still open on <button className="font-medium text-gold-800 hover:underline" onClick={() => onOpenPo(p.id)}>{docNo('purchase_order', p.id)}</button>{late > 0 ? <span className="text-red-700"> · {late} days late (chase it or close it short)</span> : p.expected_date ? ` · due ${date(p.expected_date)}` : ''}</span>
-                  })}
+            <li key={i.item_id} className="flex flex-wrap items-center justify-between gap-x-3 gap-y-2 py-2">
+              <span className="flex min-w-0 items-start gap-2">
+                <span className={cx('mt-1.5 size-2 shrink-0 rounded-full', i.state === 'on_order' ? 'bg-gold-500' : 'bg-red-600')} />
+                <span className="min-w-0">
+                  <span className="font-medium">{i.name}</span> <span className="text-zinc-600">· 0 {i.uom === 'lb' ? 'lb ' : ''}{where} · {i.supplier_name ?? 'no supplier'}</span>
+                  <span className={cx('block text-xs', i.state === 'on_order' ? 'text-gold-800' : 'text-red-700')}>
+                    Out of stock · {i.state === 'none' ? 'nothing on order'
+                      : i.state === 'on_order' ? i.open.filter((o) => !o.late).map((o) => `on order: ${qty(o.left, i.uom)} on ${docNo('purchase_order', o.po_id)}, due ${date(o.expected_date!)}`).join(' · ') + '. Nothing to do but wait.'
+                      : i.open.map((o) => `${docNo('purchase_order', o.po_id)} is ${o.late} days late (${qty(o.left, i.uom)} still open)`).join(' · ') + '. Chase it, or close it short and reorder.'}
+                  </span>
+                  {confirming === i.item_id && (
+                    <span className="block text-xs text-zinc-700">
+                      Closes {i.open.map((o) => docNo('purchase_order', o.po_id)).join(', ')} short{i.open.some(other) ? ' (its other lines stop too)' : ''}; what's still open won't come. Then a new PO for {qty(n, i.uom)} opens.
+                    </span>
+                  )}
                 </span>
               </span>
-              {i.supplier_id && n > 0 && (
-                <Button size="sm" variant="primary" className="shrink-0 whitespace-nowrap" onClick={() => onCreatePo({ supplierId: i.supplier_id!, lines: [{ item_id: i.item_id, qty: n }] })}>
-                  <ShoppingCart className="size-3.5" />Order {qty(n, i.uom)} now
-                </Button>
-              )}
+              <span className="flex shrink-0 flex-wrap items-center gap-1.5">
+                {i.state === 'none' && order(`Order ${qty(n, i.uom)} now`)}
+                {i.state === 'on_order' && openPo(i.open.find((o) => !o.late)!.po_id)}
+                {i.state === 'late' && <>
+                  {openPo(i.open[0].po_id)}
+                  {confirming === i.item_id
+                    ? <><Button size="sm" variant="primary" busy={busy === i.item_id} onClick={() => closeAndReorder(i, n)}>Yes, close short &amp; reorder</Button>
+                        <Button size="sm" variant="ghost" onClick={() => setConfirming(null)}>Cancel</Button></>
+                    : <Button size="sm" variant="primary" className="whitespace-nowrap" onClick={() => setConfirming(i.item_id)}>Close short &amp; reorder</Button>}
+                  {order('Order more now', true)}
+                </>}
+              </span>
             </li>
           )
         })}

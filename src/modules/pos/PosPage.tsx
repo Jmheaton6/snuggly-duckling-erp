@@ -55,21 +55,24 @@ export function PosPage() {
   const qtyPrompt = useQtyPrompt((code) => onScan(code))
   function add(item: ItemOverview, n = 1) {
     if (item.kind === 'component') { toast(`${item.name} is a component and isn't sold on its own`, 'error'); return }
-    // Never more than this store has (kits count what can be packed from components too).
-    const max = avail(item.id)
-    if (inCart(item.id) + n > max) toast(`Only ${max} ${item.name} available here`, 'error')
+    // More than this store has is fine: the line shows its options (another store, a pickup order, or fewer).
     setCart((c) => {
-      const have = c.find((l) => l.item_id === item.id)?.qty ?? 0
-      const q = Math.min(have + n, max)
-      if (q <= 0) return c
-      return have ? c.map((l) => (l.item_id === item.id ? { ...l, qty: q } : l)) : [...c, { item_id: item.id, qty: q, discount: 0 }]
+      const line = c.find((l) => l.item_id === item.id)
+      return line ? c.map((l) => (l.item_id === item.id ? { ...l, qty: l.qty + (l.rest?.qty ?? 0) + n, rest: undefined } : l)) : [...c, { item_id: item.id, qty: n, discount: 0 }]
     })
   }
   // A line discount can't be more than the line itself (the database refuses it too).
   const lineGross = (id: number, q: number) => round2(q * (byId.get(id)?.price ?? 0))
   const setQty = (id: number, q: number) => setCart((c) => (q <= 0 ? c.filter((l) => l.item_id !== id)
     : c.map((l) => (l.item_id === id ? { ...l, qty: q, rest: undefined, discount: Math.min(l.discount, lineGross(id, q)) } : l))))
-  const choosePlan = (id: number, here: number, rest?: Rest) => setCart((c) => c.map((l) => (l.item_id === id ? { ...l, qty: here, rest, discount: Math.min(l.discount, lineGross(id, here)) } : l)))
+  // None here: "send them to another store" or "don't order it" just takes the line off; a pickup order stays as a $0 line.
+  function choosePlan(id: number, here: number, rest?: Rest) {
+    if (here <= 0 && rest?.plan !== 'warehouse' && rest?.plan !== 'later') {
+      if (rest) toast(`Tell the customer: ${rest.label.replace('customer sent to ', '')} has ${byId.get(id)?.name}`)
+      setQty(id, 0); return
+    }
+    setCart((c) => c.map((l) => (l.item_id === id ? { ...l, qty: here, rest, discount: Math.min(l.discount, lineGross(id, here)) } : l)))
+  }
   const setLineDisc = (id: number, d: number) => setCart((c) => c.map((l) => (l.item_id === id ? { ...l, discount: Math.min(Math.max(0, d), lineGross(id, l.qty)) } : l)))
 
   // Scan → a quantity window (starts at 1, Enter confirms) → added to the sale.
@@ -77,8 +80,7 @@ export function PosPage() {
     const item = findByCode(items, code)
     if (!item) toast(`No item has barcode ${code}`, 'error')
     else if (item.kind === 'component') toast(`${item.name} is a component and isn't sold on its own`, 'error')
-    else if (inCart(item.id) >= avail(item.id)) toast(`No more ${item.name} available here`, 'error')
-    else qtyPrompt.ask({ title: item.name, detail: `${money(item.price)} each · ${avail(item.id)} available here`, max: avail(item.id) - inCart(item.id), confirm: 'Add to sale', onConfirm: (n) => add(item, n) })
+    else qtyPrompt.ask({ title: item.name, detail: `${money(item.price)} each · ${Math.max(0, avail(item.id) - inCart(item.id))} available here`, confirm: 'Add to sale', onConfirm: (n) => add(item, n) })
   }
 
   // Same arithmetic the database uses in post_sale, so the preview matches the receipt.
@@ -109,30 +111,33 @@ export function PosPage() {
   const shared = shortLines.length ? [] : [...need].filter(([id, n]) => n > onHandHere(id) + 1e-9).map(([id, n]) => ({ item: byId.get(id)!, n, have: onHandHere(id) }))
   const needsCustomer = cart.some((l) => l.rest?.needsCustomer) && !customerId
   const blocked = shortLines.length > 0 || shared.length > 0 || needsCustomer
+  // Only pickup orders (nothing in stock here for any line): no sale, no payment now; they pay at pickup.
+  const sold = cart.filter((l) => l.qty > 0)
 
   async function charge() {
     if (!store || !cart.length) return
     setBusy(true); setError(null)
     try {
-      const id = await rpc<number>('post_sale', {
+      const id = sold.length ? await rpc<number>('post_sale', {
         p_location_id: store,
-        p_lines: cart.map((l) => ({ item_id: l.item_id, qty: l.qty, discount: l.discount })),
+        p_lines: sold.map((l) => ({ item_id: l.item_id, qty: l.qty, discount: l.discount })),
         p_order_discount: orderDisc,
         p_customer_id: customerId ? Number(customerId) : null,
         p_tender: tender,
-      })
+      }) : null
       // Then the rest of each short line: a pickup order (+ warehouse transfer), or a note that they were sent elsewhere.
       const after: string[] = []
       for (const l of cart.filter((x) => x.rest)) {
         try {
-          const so = await rpc<number | null>('rest_of_sale', { p_sale_id: id, p_item_id: l.item_id, p_qty: l.rest!.qty, p_plan: l.rest!.plan, p_location_id: l.rest!.location, p_date: l.rest!.date ?? null })
-          after.push(so ? `${docNo('sales_order', so)} for the other ${fmtQty(l.rest!.qty)}` : `the other ${fmtQty(l.rest!.qty)} at ${l.rest!.label}`)
+          const so = await rpc<number | null>('rest_of_sale', { p_sale_id: id, p_item_id: l.item_id, p_qty: l.rest!.qty, p_plan: l.rest!.plan, p_location_id: l.rest!.location, p_date: l.rest!.date ?? null,
+            p_customer_id: customerId ? Number(customerId) : null, p_store_id: store })
+          after.push(so ? `${docNo('sales_order', so)} for ${l.qty ? 'the other ' : ''}${fmtQty(l.rest!.qty)} ${byId.get(l.item_id)?.name}` : `the other ${fmtQty(l.rest!.qty)} at ${l.rest!.label}`)
         } catch (e) { toast(`Sale done, but the rest of ${byId.get(l.item_id)?.name} wasn't ordered: ${e instanceof Error ? e.message : ''}`, 'error') }
       }
-      setReceipt(id)
+      if (id) setReceipt(id)
       setCart([]); setDiscValue(''); setCustomerId(''); setCashGiven(''); setTender('card')
       await qc.invalidateQueries()
-      toast(`Sale complete: ${money(total)}${after.length ? ` · ${after.join(' · ')}` : ''}`)
+      toast(id ? `Sale complete: ${money(total)}${after.length ? ` · ${after.join(' · ')}` : ''}` : `Pickup order placed: ${after.join(' · ')} (paid at pickup)`)
     } catch (e) { setError(e) } finally { setBusy(false) }
   }
 
@@ -162,12 +167,12 @@ export function PosPage() {
             {shown.map((i) => {
               const a = avail(i.id) - inCart(i.id)
               return (
-                <button key={i.id} onClick={() => add(i)} disabled={a <= 0}
-                  className="flex min-h-24 flex-col justify-between rounded-lg border border-zinc-200 bg-white p-3 text-left shadow-xs transition hover:border-gold-600 hover:bg-gold-50 disabled:cursor-not-allowed disabled:opacity-45">
+                <button key={i.id} onClick={() => add(i)} title={a <= 0 ? 'None here: tap to see where to get it or take a pickup order' : undefined}
+                  className={cx('flex min-h-24 flex-col justify-between rounded-lg border border-zinc-200 bg-white p-3 text-left shadow-xs transition hover:border-gold-600 hover:bg-gold-50', a <= 0 && 'bg-zinc-50 text-zinc-600')}>
                   <span className="text-sm font-medium leading-snug">{i.name}</span>
                   <span className="mt-2 flex items-end justify-between">
                     <span className="num font-semibold">{money(i.price)}</span>
-                    <span className={cx('text-[11px]', a <= 0 ? 'text-red-600' : a < 5 ? 'text-gold-800' : 'text-zinc-600')}>{a <= 0 ? 'Out here' : `${a} here`}</span>
+                    <span className={cx('text-[11px]', a <= 0 ? 'text-red-600' : a < 5 ? 'text-gold-800' : 'text-zinc-600')}>{a <= 0 ? 'Out here · options' : `${a} here`}</span>
                   </span>
                 </button>
               )
@@ -205,12 +210,12 @@ export function PosPage() {
                       <button onClick={() => setQty(l.item_id, 0)} className="ml-auto text-zinc-500 hover:text-red-600" aria-label="Remove"><Trash2 className="size-4" /></button>
                     </div>
                     {l.qty > avail(l.item_id) && store && (
-                      <ShortOptions item={it} want={l.qty} here={avail(l.item_id)} store={store} locations={locations ?? []} at={availability.at} customerId={customerId}
-                        customers={customers ?? []} onCustomer={setCustomerId} onChoose={(rest) => choosePlan(l.item_id, avail(l.item_id), rest)} />
+                      <ShortOptions item={it} want={l.qty} here={Math.max(0, avail(l.item_id))} store={store} locations={locations ?? []} at={availability.at} customerId={customerId}
+                        customers={customers ?? []} onCustomer={setCustomerId} onChoose={(rest) => choosePlan(l.item_id, Math.max(0, avail(l.item_id)), rest)} />
                     )}
                     {l.rest && (
                       <p className="mt-1.5 flex items-start justify-between gap-2 rounded-md bg-green-50 px-2.5 py-1.5 text-xs text-green-900">
-                        <span><b className="font-medium">The other {fmtQty(l.rest.qty)}:</b> {l.rest.label}{l.rest.plan !== 'other_store' && ' (made when you charge)'}</span>
+                        <span><b className="font-medium">{l.qty ? 'The other' : 'All'} {fmtQty(l.rest.qty)}:</b> {l.rest.label}{l.rest.plan !== 'other_store' && ' (made when you charge)'}</span>
                         <button onClick={() => setQty(l.item_id, l.qty + l.rest!.qty)} className="shrink-0 font-medium text-green-800 hover:underline">Change</button>
                       </p>
                     )}
@@ -261,7 +266,7 @@ export function PosPage() {
                 <span>These lines need {fmtQty(n)} {item.name} between them (boxes are packed from it too), and this store has {fmtQty(have)}. Lower a quantity first.</span></p>
             ))}
             <Button variant="primary" className="h-11 w-full text-base" busy={busy} disabled={!cart.length || blocked || (change != null && change < 0)} onClick={charge}>
-              {shortLines.length ? 'Pick an option for the short lines first' : needsCustomer ? 'Pick the customer for the pickup order' : `Charge ${money(total)}`}
+              {shortLines.length ? 'Pick an option for the short lines first' : needsCustomer ? 'Pick the customer for the pickup order' : sold.length ? `Charge ${money(total)}` : 'Place pickup order (paid at pickup)'}
             </Button>
           </div>
         </Card>
@@ -272,7 +277,7 @@ export function PosPage() {
   )
 }
 
-// What the customer can do when they want more than this store has. They buy what's here, and the rest:
+// What the customer can do when they want more than this store has. They buy what's here (maybe none), and the rest:
 // 1. at another store that has it (the cashier tells them; noted on the sale), or
 // 2. here tomorrow from the warehouse (pickup order + the warehouse → store transfer, made when you charge), or
 // 3. not at all: just buy what's here.
@@ -317,35 +322,32 @@ function ShortOptions({ item, want, here, store, locations, at, customerId, cust
   const input = 'h-8 w-full min-w-0 rounded-md border border-zinc-300 bg-white px-2 text-xs focus:border-gold-700 focus:outline-none'
   return (
     <div className="mt-2 rounded-md border border-gold-300 bg-gold-50 p-2.5 text-xs text-zinc-800">
-      <p className="font-semibold text-gold-900">Only {fmtQty(here)} here · customer wants {fmtQty(want)}</p>
-      {here === 0 ? (
-        <p className="mt-1.5 text-zinc-700">{stores.length ? `${stores.map((l) => `${l.name} has ${fmtQty(has(l))}`).join(' · ')}. Send the customer there, or ` : ''}take a pickup order on Sales Orders.</p>
-      ) : (
-        <div className="mt-2 space-y-2.5">
-          <Option n={1} title={`Buy ${fmtQty(here)} here, get the other ${fmtQty(rest)} at another store`}>
-            {other ? <>{other.name} has {fmtQty(has(other))}. Tell the customer to pick up the rest there.</>
-              : stores.length ? <>Not enough at another store ({stores.map((l) => `${l.name} has ${fmtQty(has(l))}`).join(' · ')}).</> : 'No other store has it.'}
-            {other && <Button size="sm" className="mt-1.5 w-full justify-center" onClick={() => onChoose({ qty: rest, plan: 'other_store', location: other.id, needsCustomer: false, label: `customer sent to ${other.name}` })}>
-              Sell {fmtQty(here)} here, send them to {other.name.replace(' Store', '')}</Button>}
-          </Option>
-          <Option n={2} title={`Buy ${fmtQty(here)} here, get the other ${fmtQty(rest)} here ${ships ? 'tomorrow' : 'later'}`}>
-            {ships ? <>The warehouse has {fmtQty(fromWarehouse)}; it ships tonight and is ready here {day(tomorrow)}.</>
-              : <>The warehouse has only {fmtQty(fromWarehouse)}; the rest should be here by {day(ready)}.</>}
-            {!customerId && (
-              <div className="mt-1.5 grid grid-cols-[1fr_7.5rem] gap-1.5">
-                <input value={name} onChange={(e) => setName(e.target.value)} placeholder="Customer name" aria-label="Customer name for the pickup order" className={input} />
-                <input value={phone} onChange={(e) => setPhone(e.target.value)} placeholder="Phone (optional)" aria-label="Customer phone" className={input} />
-              </div>
-            )}
-            <Button size="sm" className="mt-1.5 w-full justify-center" disabled={!customerId && !name.trim()} busy={busy} onClick={orderRest}>
-              <ClipboardList className="size-3.5" />Sell {fmtQty(here)} now + order {fmtQty(rest)} for {day(ready)}
-            </Button>
-          </Option>
-          <Option n={3} title={`Just buy the ${fmtQty(here)} here`}>
-            <Button size="sm" className="mt-1 w-full justify-center" onClick={() => onChoose(undefined)}>Sell {fmtQty(here)} only</Button>
-          </Option>
-        </div>
-      )}
+      <p className="font-semibold text-gold-900">{here ? `Only ${fmtQty(here)} here` : 'None here'} · customer wants {fmtQty(want)}</p>
+      <div className="mt-2 space-y-2.5">
+        <Option n={1} title={here ? `Buy ${fmtQty(here)} here, get the other ${fmtQty(rest)} at another store` : `Get all ${fmtQty(rest)} at another store`}>
+          {other ? <>{other.name} has {fmtQty(has(other))}. Tell the customer to pick up {here ? 'the rest' : 'them'} there.</>
+            : stores.length ? <>Not enough at another store ({stores.map((l) => `${l.name} has ${fmtQty(has(l))}`).join(' · ')}).</> : 'No other store has it.'}
+          {other && <Button size="sm" className="mt-1.5 w-full justify-center" onClick={() => onChoose({ qty: rest, plan: 'other_store', location: other.id, needsCustomer: false, label: `customer sent to ${other.name}` })}>
+            {here ? `Sell ${fmtQty(here)} here, send them to ${other.name.replace(' Store', '')}` : `Send them to ${other.name.replace(' Store', '')}`}</Button>}
+        </Option>
+        <Option n={2} title={here ? `Buy ${fmtQty(here)} here, get the other ${fmtQty(rest)} here ${ships ? 'tomorrow' : 'later'}` : `Pickup order for all ${fmtQty(rest)} here ${ships ? 'tomorrow' : 'later'}`}>
+          {ships ? <>The warehouse has {fmtQty(fromWarehouse)}; it ships tonight and is ready here {day(tomorrow)}.</>
+            : <>The warehouse has only {fmtQty(fromWarehouse)}; {here ? 'the rest' : 'they'} should be here by {day(ready)}.</>}
+          {!here && <> Nothing is charged now; they pay at pickup.</>}
+          {!customerId && (
+            <div className="mt-1.5 grid grid-cols-[1fr_7.5rem] gap-1.5">
+              <input value={name} onChange={(e) => setName(e.target.value)} placeholder="Customer name" aria-label="Customer name for the pickup order" className={input} />
+              <input value={phone} onChange={(e) => setPhone(e.target.value)} placeholder="Phone (optional)" aria-label="Customer phone" className={input} />
+            </div>
+          )}
+          <Button size="sm" className="mt-1.5 w-full justify-center" disabled={!customerId && !name.trim()} busy={busy} onClick={orderRest}>
+            <ClipboardList className="size-3.5" />{here ? `Sell ${fmtQty(here)} now + order ${fmtQty(rest)} for ${day(ready)}` : `Order ${fmtQty(rest)} for pickup ${day(ready)}`}
+          </Button>
+        </Option>
+        <Option n={3} title={here ? `Just buy the ${fmtQty(here)} here` : 'Don\'t order it'}>
+          <Button size="sm" className="mt-1 w-full justify-center" onClick={() => onChoose(undefined)}>{here ? `Sell ${fmtQty(here)} only` : 'Take it off the sale'}</Button>
+        </Option>
+      </div>
     </div>
   )
 }
