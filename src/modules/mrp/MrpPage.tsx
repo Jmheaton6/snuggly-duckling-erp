@@ -24,10 +24,17 @@ const short = (d: string) => new Date(d + 'T12:00:00Z').toLocaleDateString('en-U
 const ltText = (i: MrpItem) => `${i.leadDays} day${i.leadDays === 1 ? '' : 's'} (${i.leadSource === 'production' ? 'production' : i.leadSource === 'item' ? 'item override' : 'supplier quote'})`
 const qText = (i: MrpItem) => (i.lotRule === 'FOQ' ? `FOQ ${qty(i.lotQty, i.uom)}` : 'L4L')
 
+// The item you last looked at stays picked when you leave MRP and come back (this browser only).
+// A link with ?open= (from the Ripple view) still wins.
+const REMEMBER = 'mrp-item'
+const remembered = () => { try { return Number(localStorage.getItem(REMEMBER)) || null } catch { return null } }
+
 export function MrpPage() {
   const [weeks, setWeeks] = useState(6)
   const { plan, isLoading, error } = useMrpPlan(weeks)
-  const [selected, setSelected] = useState<number | null>(useLinkedId())
+  const linked = useLinkedId()
+  const [selected, setPicked] = useState<number | null>(linked ?? remembered())
+  const setSelected = (id: number) => { setPicked(id); try { localStorage.setItem(REMEMBER, String(id)) } catch { /* private window: just don't remember */ } }
 
 
   if (isLoading) return <Spinner />
@@ -36,7 +43,8 @@ export function MrpPage() {
   const orders = plan.order.flatMap((id) => plan.records.get(id)!.orders).sort((a, b) => a.orderBy.localeCompare(b.orderBy) || plan.level.get(a.itemId)! - plan.level.get(b.itemId)!)
   const pastDue = orders.filter((o) => o.pastDue).length
   const firstWithOrders = plan.order.find((id) => plan.records.get(id)!.orders.length > 0 && plan.level.get(id) === 0)
-  const current = plan.records.get(selected ?? firstWithOrders ?? plan.order[0])!
+  // A remembered item that's no longer planned (made inactive) falls back to the default.
+  const current = plan.records.get(selected != null && plan.records.has(selected) ? selected : firstWithOrders ?? plan.order[0])!
   const open = (id: number) => { setSelected(id); requestAnimationFrame(() => document.getElementById('mrp-record')?.scrollIntoView({ behavior: 'smooth', block: 'start' })) }
 
   return (
