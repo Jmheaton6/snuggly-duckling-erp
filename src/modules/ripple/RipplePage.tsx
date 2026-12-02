@@ -354,15 +354,35 @@ function useDocument(a: Activity) {
       const one = async <T,>(q: PromiseLike<{ data: T | null; error: { message: string } | null }>) => must(q) as Promise<T>
       switch (a.ref_type) {
         case 'sale': {
-          const s = await one<{ subtotal: number; discount_total: number; tax: number; total: number; cogs: number; sales_order_id: number | null; tender: string; locations: { name: string }; customers: { name: string } | null; sale_lines: { qty: number; items: { name: string; uom: string } }[] }>(
-            supabase.from('sales').select('subtotal, discount_total, tax, total, cogs, sales_order_id, tender, locations(name), customers(name), sale_lines(qty, items(name, uom))').eq('id', a.ref_id).single())
+          const s = await one<{ subtotal: number; discount_total: number; tax: number; total: number; cogs: number; sales_order_id: number | null; tender: string; note: string | null; locations: { name: string }; customers: { name: string } | null; sale_lines: { qty: number; items: { name: string; uom: string } }[] }>(
+            supabase.from('sales').select('subtotal, discount_total, tax, total, cogs, sales_order_id, tender, note, locations(name), customers(name), sale_lines(qty, items(name, uom))').eq('id', a.ref_id).single())
+          // The rest of a short register line: pickup orders made for it (and the warehouse transfers that fill them).
+          const rest = await must(supabase.from('sales_orders').select('id, requested_date, status, locations(name), sales_order_lines(qty, items(name))').eq('rest_of_sale_id', a.ref_id)) as unknown as
+            { id: number; requested_date: string; status: string; locations: { name: string }; sales_order_lines: { qty: number; items: { name: string } }[] }[]
+          const moves = rest.length ? await must(supabase.from('transfers').select('id, qty, note, items(name), from:locations!transfers_from_location_id_fkey(name), to:locations!transfers_to_location_id_fkey(name)')
+              .or(rest.map((o) => `note.like.For ${docNo('sales_order', o.id)}*`).join(','))) as unknown as
+            { id: number; qty: number; note: string; items: { name: string }; from: { name: string }; to: { name: string } }[] : []
+          const sentTo = (s.note ?? '').split('; ').filter((x) => x.includes('customer sent there'))
           // What was sold, from the receipt lines (a box packed at the counter only shows its components in the ledger).
           const sold = s.sale_lines.map((l) => `${qty(Number(l.qty), l.items.uom)}${l.items.uom === 'lb' ? '' : ' ×'} ${l.items.name}`)
           const m = sold.length <= 3 ? joinAnd(sold) : `${sold.slice(0, 3).join(', ')} and ${sold.length - 3} more`
           return {
             facts: [['Store', s.locations.name], ['Customer', s.customers?.name ?? 'Walk-in'], ['Subtotal', money(s.subtotal)], ['Discounts', money(s.discount_total)], ['Tax', money(s.tax)], ['Total paid', `${money(s.total)} (${s.tender})`], ['Cost of goods', money(s.cogs)], ...(s.sales_order_id ? [['Fulfilled', docNo('sales_order', s.sales_order_id)] as [string, ReactNode]] : [])],
-            summary: () => <><b>{s.customers?.name ?? 'A walk-in customer'}</b> {s.sales_order_id ? <>picked up {docNo('sales_order', s.sales_order_id)}</> : 'bought'} at {s.locations.name}: {m}, <b>{money(s.total)}</b> paid by {s.tender}. Our cost for the goods was {money(s.cogs)}.</>,
+            summary: () => <><b>{s.customers?.name ?? 'A walk-in customer'}</b> {s.sales_order_id ? <>picked up {docNo('sales_order', s.sales_order_id)}</> : 'bought'} at {s.locations.name}: {m}, <b>{money(s.total)}</b> paid by {s.tender}. Our cost for the goods was {money(s.cogs)}.
+              {rest.map((o) => {
+                const tr = moves.find((t) => t.note.startsWith(`For ${docNo('sales_order', o.id)}`))
+                return <span key={o.id}> The rest ({o.sales_order_lines.map((l) => `${qty(Number(l.qty))} × ${l.items.name}`).join(', ')}) is on pickup order <b>{docNo('sales_order', o.id)}</b> at {o.locations.name} for {date(o.requested_date)}{tr ? <>, moved from the {tr.from.name} ({docNo('transfer', tr.id)})</> : ''}.</span>
+              })}
+              {sentTo.map((x) => <span key={x}> The customer was sent elsewhere for the rest: {x.replace(' (customer sent there)', '')}.</span>)}</>,
             open: s.sales_order_id ? ['Sales Orders', `/sales-orders?open=${s.sales_order_id}`] : undefined,
+            // Where the rest comes from: shown first in What happens next, each with its link.
+            effects: [
+              ...rest.map((o) => {
+                const tr = moves.find((t) => t.note.startsWith(`For ${docNo('sales_order', o.id)}`))
+                return { text: <><Badge tone="blue">Rest of this sale</Badge><span className="ml-2">{o.sales_order_lines.map((l) => `${qty(Number(l.qty))} × ${l.items.name}`).join(', ')} on <b>{docNo('sales_order', o.id)}</b>, pickup at {o.locations.name} {date(o.requested_date)}{tr ? <> · stock moved {tr.from.name} → {tr.to.name} on {docNo('transfer', tr.id)}</> : ' · waiting for the next delivery'} · {o.status}</span></>, see: ['Sales Orders', `/sales-orders?open=${o.id}`] as [string, string] }
+              }),
+              ...sentTo.map((x) => ({ text: <><Badge tone="gray">Rest of this sale</Badge><span className="ml-2">{x.replace(' (customer sent there)', '')}: the cashier sent the customer there (nothing held).</span></> })),
+            ],
           }
         }
         case 'return': {
@@ -442,11 +462,11 @@ function useDocument(a: Activity) {
         case 'sales_order': {
           const lines = await one<{ item_id: number; item_name: string; qty: number; backordered: number; est_available_date: string | null; requested_date: string; status: string }[]>(
             supabase.from('v_sales_order_lines').select('item_id, item_name, qty, backordered, est_available_date, requested_date, status').eq('sales_order_id', a.ref_id))
-          const o = await one<{ requested_date: string; status: string; source: string; customers: { name: string }; locations: { name: string } }>(
-            supabase.from('sales_orders').select('requested_date, status, source, customers(name), locations(name)').eq('id', a.ref_id).single())
+          const o = await one<{ requested_date: string; status: string; source: string; rest_of_sale_id: number | null; customers: { name: string }; locations: { name: string } }>(
+            supabase.from('sales_orders').select('requested_date, status, source, rest_of_sale_id, customers(name), locations(name)').eq('id', a.ref_id).single())
           const wk = mrpWeek(o.requested_date)
           return {
-            facts: [['Customer', o.customers.name], ['Pickup', `${o.locations.name}, ${date(o.requested_date)}`], ['Placed', o.source === 'portal' ? 'Online (customer)' : 'By staff'], ['Status now', o.status]],
+            facts: [['Customer', o.customers.name], ['Pickup', `${o.locations.name}, ${date(o.requested_date)}`], ['Placed', o.rest_of_sale_id ? `At the register: the rest of ${docNo('sale', o.rest_of_sale_id)}` : o.source === 'portal' ? 'Online (customer)' : 'By staff'], ['Status now', o.status]],
             summary: () => <><b>{o.customers.name}</b> {o.source === 'portal' ? 'ordered online' : 'ordered through staff'}: {joinAnd(lines.map((l) => `${qty(Number(l.qty))} × ${l.item_name}`))}, for pickup at {o.locations.name} on {date(o.requested_date)}. Nothing moves or gets booked until it's handed over.</>,
             open: ['Sales Orders', `/sales-orders?open=${a.ref_id}`],
             itemIds: [],

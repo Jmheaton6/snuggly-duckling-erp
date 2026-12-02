@@ -4,7 +4,7 @@ import { AlertTriangle, ClipboardList, Minus, Plus, Trash2 } from 'lucide-react'
 import { must, rpc, supabase } from '../../lib/supabase'
 import { useAuth } from '../../lib/auth'
 import { findByCode, useAvailability, useBoms, useCustomers, useItems, useLocations, useSettings } from '../../lib/queries'
-import { addDays, date, money, nextOpenDay, qty as fmtQty, today } from '../../lib/format'
+import { addDays, date, docNo, money, nextOpenDay, qty as fmtQty, today } from '../../lib/format'
 import { useToast } from '../../lib/toast'
 import type { ItemOverview, Location } from '../../lib/types'
 import { ScanInput } from '../../components/ScanInput'
@@ -12,7 +12,9 @@ import { useQtyPrompt } from '../../components/QtyPrompt'
 import { ReceiptModal } from '../../components/Receipt'
 import { Badge, Button, Card, ErrorNote, Field, Input, PageHeader, Select, Spinner, cx } from '../../components/ui'
 
-type Line = { item_id: number; qty: number; discount: number }
+// rest: what happens to the units this store doesn't have (carried out by rest_of_sale right after the charge).
+type Rest = { qty: number; plan: 'other_store' | 'warehouse' | 'later'; location: number; date?: string; label: string; needsCustomer: boolean }
+type Line = { item_id: number; qty: number; discount: number; rest?: Rest }
 const round2 = (n: number) => Math.round(n * 100) / 100
 
 export function PosPage() {
@@ -66,7 +68,8 @@ export function PosPage() {
   // A line discount can't be more than the line itself (the database refuses it too).
   const lineGross = (id: number, q: number) => round2(q * (byId.get(id)?.price ?? 0))
   const setQty = (id: number, q: number) => setCart((c) => (q <= 0 ? c.filter((l) => l.item_id !== id)
-    : c.map((l) => (l.item_id === id ? { ...l, qty: q, discount: Math.min(l.discount, lineGross(id, q)) } : l))))
+    : c.map((l) => (l.item_id === id ? { ...l, qty: q, rest: undefined, discount: Math.min(l.discount, lineGross(id, q)) } : l))))
+  const choosePlan = (id: number, here: number, rest?: Rest) => setCart((c) => c.map((l) => (l.item_id === id ? { ...l, qty: here, rest, discount: Math.min(l.discount, lineGross(id, here)) } : l)))
   const setLineDisc = (id: number, d: number) => setCart((c) => c.map((l) => (l.item_id === id ? { ...l, discount: Math.min(Math.max(0, d), lineGross(id, l.qty)) } : l)))
 
   // Scan → a quantity window (starts at 1, Enter confirms) → added to the sale.
@@ -104,7 +107,8 @@ export function PosPage() {
     for (const b of (boms ?? []).filter((b) => b.parent_id === it.id)) need.set(b.component_id, (need.get(b.component_id) ?? 0) + (l.qty - packed) * Number(b.qty_per))
   }
   const shared = shortLines.length ? [] : [...need].filter(([id, n]) => n > onHandHere(id) + 1e-9).map(([id, n]) => ({ item: byId.get(id)!, n, have: onHandHere(id) }))
-  const blocked = shortLines.length > 0 || shared.length > 0
+  const needsCustomer = cart.some((l) => l.rest?.needsCustomer) && !customerId
+  const blocked = shortLines.length > 0 || shared.length > 0 || needsCustomer
 
   async function charge() {
     if (!store || !cart.length) return
@@ -117,10 +121,18 @@ export function PosPage() {
         p_customer_id: customerId ? Number(customerId) : null,
         p_tender: tender,
       })
+      // Then the rest of each short line: a pickup order (+ warehouse transfer), or a note that they were sent elsewhere.
+      const after: string[] = []
+      for (const l of cart.filter((x) => x.rest)) {
+        try {
+          const so = await rpc<number | null>('rest_of_sale', { p_sale_id: id, p_item_id: l.item_id, p_qty: l.rest!.qty, p_plan: l.rest!.plan, p_location_id: l.rest!.location, p_date: l.rest!.date ?? null })
+          after.push(so ? `${docNo('sales_order', so)} for the other ${fmtQty(l.rest!.qty)}` : `the other ${fmtQty(l.rest!.qty)} at ${l.rest!.label}`)
+        } catch (e) { toast(`Sale done, but the rest of ${byId.get(l.item_id)?.name} wasn't ordered: ${e instanceof Error ? e.message : ''}`, 'error') }
+      }
       setReceipt(id)
       setCart([]); setDiscValue(''); setCustomerId(''); setCashGiven(''); setTender('card')
       await qc.invalidateQueries()
-      toast(`Sale complete: ${money(total)}`)
+      toast(`Sale complete: ${money(total)}${after.length ? ` · ${after.join(' · ')}` : ''}`)
     } catch (e) { setError(e) } finally { setBusy(false) }
   }
 
@@ -194,7 +206,13 @@ export function PosPage() {
                     </div>
                     {l.qty > avail(l.item_id) && store && (
                       <ShortOptions item={it} want={l.qty} here={avail(l.item_id)} store={store} locations={locations ?? []} at={availability.at} customerId={customerId}
-                        customers={customers ?? []} onCustomer={setCustomerId} onSetQty={(q) => setQty(l.item_id, q)} />
+                        customers={customers ?? []} onCustomer={setCustomerId} onChoose={(rest) => choosePlan(l.item_id, avail(l.item_id), rest)} />
+                    )}
+                    {l.rest && (
+                      <p className="mt-1.5 flex items-start justify-between gap-2 rounded-md bg-green-50 px-2.5 py-1.5 text-xs text-green-900">
+                        <span><b className="font-medium">The other {fmtQty(l.rest.qty)}:</b> {l.rest.label}{l.rest.plan !== 'other_store' && ' (made when you charge)'}</span>
+                        <button onClick={() => setQty(l.item_id, l.qty + l.rest!.qty)} className="shrink-0 font-medium text-green-800 hover:underline">Change</button>
+                      </p>
                     )}
                   </li>
                 )
@@ -243,7 +261,7 @@ export function PosPage() {
                 <span>These lines need {fmtQty(n)} {item.name} between them (boxes are packed from it too), and this store has {fmtQty(have)}. Lower a quantity first.</span></p>
             ))}
             <Button variant="primary" className="h-11 w-full text-base" busy={busy} disabled={!cart.length || blocked || (change != null && change < 0)} onClick={charge}>
-              {shortLines.length ? 'Fix the short lines first' : `Charge ${money(total)}`}
+              {shortLines.length ? 'Pick an option for the short lines first' : needsCustomer ? 'Pick the customer for the pickup order' : `Charge ${money(total)}`}
             </Button>
           </div>
         </Card>
@@ -254,74 +272,80 @@ export function PosPage() {
   )
 }
 
-// What the customer can do when they want more than this store has, in three options:
-// 1. go to another store that has it, 2. get the rest tomorrow from the warehouse (a pickup order here,
-// shipped overnight), or 3. buy what we have. Stock the warehouse can't cover waits for the next delivery.
+// What the customer can do when they want more than this store has. They buy what's here, and the rest:
+// 1. at another store that has it (the cashier tells them; noted on the sale), or
+// 2. here tomorrow from the warehouse (pickup order + the warehouse → store transfer, made when you charge), or
+// 3. not at all: just buy what's here.
 const WAREHOUSE_DAYS = 1   // warehouse → store: overnight
-function ShortOptions({ item, want, here, store, locations, at, customerId, customers, onCustomer, onSetQty }: {
+function ShortOptions({ item, want, here, store, locations, at, customerId, customers, onCustomer, onChoose }: {
   item: ItemOverview; want: number; here: number; store: number; locations: Location[]
   at: (itemId: number, locationId: number) => { available: number; eta: string } | undefined; customerId: string
-  customers: { id: number; name: string }[]; onCustomer: (id: string) => void; onSetQty: (q: number) => void
+  customers: { id: number; name: string }[]; onCustomer: (id: string) => void; onChoose: (rest?: Rest) => void
 }) {
-  const qc = useQueryClient()
   const toast = useToast()
+  const qc = useQueryClient()
   const [busy, setBusy] = useState(false)
-  // A walk-in who wants the rest just gives a name (and a phone if they like): they're added as a customer
-  // so the pickup order is in their name, and today's sale is attached to them too.
+  // A walk-in who orders the rest just gives a name (phone optional): they're added as a customer so the
+  // pickup order is in their name, and the sale is attached to them too.
   const [name, setName] = useState('')
   const [phone, setPhone] = useState('')
   const rest = want - here
   const day = (d: string) => date(d).replace(/, \d{4}$/, '')   // "Dec 2": the year only makes the line wrap
   const has = (l: Location) => Math.max(0, Number(at(item.id, l.id)?.available ?? 0))
   const stores = locations.filter((l) => l.kind === 'store' && l.id !== store && has(l) > 0).sort((a, b) => has(b) - has(a))
+  const other = stores.find((l) => has(l) >= rest)
   const warehouse = locations.find((l) => l.kind === 'warehouse')
   const fromWarehouse = warehouse ? has(warehouse) : 0
   const tomorrow = nextOpenDay(addDays(today(), WAREHOUSE_DAYS))
   const eta = at(item.id, store)?.eta
-  const ready = fromWarehouse >= rest ? tomorrow : nextOpenDay(eta && eta > tomorrow ? eta : tomorrow)
+  const ships = !!warehouse && fromWarehouse >= rest
+  const ready = ships ? tomorrow : nextOpenDay(eta && eta > tomorrow ? eta : tomorrow)
   async function orderRest() {
     setBusy(true)
     try {
-      let cid = Number(customerId)
-      if (!cid) {
+      if (!customerId) {
         const known = customers.find((c) => c.name.trim().toLowerCase() === name.trim().toLowerCase())
-        cid = known?.id ?? (await must(supabase.from('customers').insert({ name: name.trim(), phone: phone.trim() || null, kind: 'individual' }).select('id').single()) as { id: number }).id
+        const cid = known?.id ?? (await must(supabase.from('customers').insert({ name: name.trim(), phone: phone.trim() || null, kind: 'individual' }).select('id').single()) as { id: number }).id
+        await qc.invalidateQueries({ queryKey: ['customers'] })
         onCustomer(String(cid))
       }
-      await rpc('create_sales_order', { p_customer_id: cid, p_location_id: store, p_requested_date: ready, p_lines: [{ item_id: item.id, qty: rest }], p_note: fromWarehouse >= rest ? 'Rest of a register sale: ship from the warehouse' : 'Rest of a register sale' })
-      await qc.invalidateQueries()
-      toast(`Pickup order placed for ${fmtQty(rest)} ${item.name}, ready ${day(ready)}${customerId ? '' : ` for ${name.trim()}`}`)
-      onSetQty(here)
+      onChoose(ships
+        ? { qty: rest, plan: 'warehouse', location: warehouse!.id, date: tomorrow, needsCustomer: true, label: `pickup order here for ${day(tomorrow)}, shipped from the warehouse` }
+        : { qty: rest, plan: 'later', location: store, date: ready, needsCustomer: true, label: `pickup order here for ${day(ready)}` })
     } catch (e) { toast(e instanceof Error ? e.message : 'That didn\'t work', 'error') } finally { setBusy(false) }
   }
   const input = 'h-8 w-full min-w-0 rounded-md border border-zinc-300 bg-white px-2 text-xs focus:border-gold-700 focus:outline-none'
   return (
     <div className="mt-2 rounded-md border border-gold-300 bg-gold-50 p-2.5 text-xs text-zinc-800">
       <p className="font-semibold text-gold-900">Only {fmtQty(here)} here · customer wants {fmtQty(want)}</p>
-      <div className="mt-2 space-y-2.5">
-        <Option n={1} title="Send them to another store">
-          {stores.length === 0 ? 'No other store has it.' : <>{stores.map((l) => `${l.name} has ${fmtQty(has(l))}`).join(' · ')}{stores.some((l) => has(l) >= want) ? ', enough for all of it.' : '.'}</>}
-        </Option>
-        <Option n={2} title={fromWarehouse >= rest ? 'Get the rest tomorrow' : 'Order the rest'}>
-          {fromWarehouse >= rest
-            ? <>The warehouse has {fmtQty(fromWarehouse)}, so the other {fmtQty(rest)} can be here {day(tomorrow)} as a pickup order.</>
-            : <>The warehouse has only {fmtQty(fromWarehouse)}; the other {fmtQty(rest)} should be in by {day(ready)}.</>}
-          {!customerId && (
-            <div className="mt-1.5 grid grid-cols-[1fr_7.5rem] gap-1.5">
-              <input value={name} onChange={(e) => setName(e.target.value)} placeholder="Customer name" aria-label="Customer name for the pickup order" className={input} />
-              <input value={phone} onChange={(e) => setPhone(e.target.value)} placeholder="Phone (optional)" aria-label="Customer phone" className={input} />
-            </div>
-          )}
-          <Button size="sm" className="mt-1.5 w-full justify-center" disabled={!customerId && !name.trim()} busy={busy} onClick={orderRest}>
-            <ClipboardList className="size-3.5" />Order the other {fmtQty(rest)} for {day(ready)}
-          </Button>
-        </Option>
-        {here > 0 && (
-          <Option n={3} title="Buy what we have">
-            <Button size="sm" className="mt-1 w-full justify-center" onClick={() => onSetQty(here)}>Sell the {fmtQty(here)} here now</Button>
+      {here === 0 ? (
+        <p className="mt-1.5 text-zinc-700">{stores.length ? `${stores.map((l) => `${l.name} has ${fmtQty(has(l))}`).join(' · ')}. Send the customer there, or ` : ''}take a pickup order on Sales Orders.</p>
+      ) : (
+        <div className="mt-2 space-y-2.5">
+          <Option n={1} title={`Buy ${fmtQty(here)} here, get the other ${fmtQty(rest)} at another store`}>
+            {other ? <>{other.name} has {fmtQty(has(other))}. Tell the customer to pick up the rest there.</>
+              : stores.length ? <>Not enough at another store ({stores.map((l) => `${l.name} has ${fmtQty(has(l))}`).join(' · ')}).</> : 'No other store has it.'}
+            {other && <Button size="sm" className="mt-1.5 w-full justify-center" onClick={() => onChoose({ qty: rest, plan: 'other_store', location: other.id, needsCustomer: false, label: `customer sent to ${other.name}` })}>
+              Sell {fmtQty(here)} here, send them to {other.name.replace(' Store', '')}</Button>}
           </Option>
-        )}
-      </div>
+          <Option n={2} title={`Buy ${fmtQty(here)} here, get the other ${fmtQty(rest)} here ${ships ? 'tomorrow' : 'later'}`}>
+            {ships ? <>The warehouse has {fmtQty(fromWarehouse)}; it ships tonight and is ready here {day(tomorrow)}.</>
+              : <>The warehouse has only {fmtQty(fromWarehouse)}; the rest should be here by {day(ready)}.</>}
+            {!customerId && (
+              <div className="mt-1.5 grid grid-cols-[1fr_7.5rem] gap-1.5">
+                <input value={name} onChange={(e) => setName(e.target.value)} placeholder="Customer name" aria-label="Customer name for the pickup order" className={input} />
+                <input value={phone} onChange={(e) => setPhone(e.target.value)} placeholder="Phone (optional)" aria-label="Customer phone" className={input} />
+              </div>
+            )}
+            <Button size="sm" className="mt-1.5 w-full justify-center" disabled={!customerId && !name.trim()} busy={busy} onClick={orderRest}>
+              <ClipboardList className="size-3.5" />Sell {fmtQty(here)} now + order {fmtQty(rest)} for {day(ready)}
+            </Button>
+          </Option>
+          <Option n={3} title={`Just buy the ${fmtQty(here)} here`}>
+            <Button size="sm" className="mt-1 w-full justify-center" onClick={() => onChoose(undefined)}>Sell {fmtQty(here)} only</Button>
+          </Option>
+        </div>
+      )}
     </div>
   )
 }

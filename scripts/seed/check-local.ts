@@ -205,5 +205,14 @@ let overErr = ''
 try { await q(`select process_return(${sl.sale_id}, '[{"sale_line_id":${sl.id},"qty":${Number(leftNow.left)},"reason_code":"CHANGED_MIND"},{"sale_line_id":${sl.id},"qty":1,"reason_code":"STALE"}]')`) } catch (e) { overErr = String(e) }
 check(Number(leftNow.left) === leftBefore - 2 && overErr.includes('can still be returned'), `split return: 2 rows on one line (left ${leftBefore} → ${leftNow.left}); over-return across rows refused`)
 
+// Rest of a register sale: buy what's here; the rest is sent from the warehouse now (pickup order + transfer), or the
+// customer is sent to another store (noted on the sale). Both are linked to the sale for the Ripple view.
+const rs1 = await one(`select post_sale(1, '[{"item_id":6,"qty":1}]', 0, 7) id`)
+const so1 = await one(`select rest_of_sale(${rs1.id}, 6, 8, 'warehouse', 3, current_date + 1) id`)
+await one(`select rest_of_sale(${rs1.id}, 6, 5, 'other_store', 2) id`)
+const linked = await one(`select o.rest_of_sale_id, s.note, (select count(*) from transfers t where t.note like 'For SO-' || lpad(o.id::text, 5, '0') || '%') tr
+  from sales_orders o join sales s on s.id = o.rest_of_sale_id where o.id = ${so1.id}`)
+check(Number(linked.rest_of_sale_id) === Number(rs1.id) && Number(linked.tr) === 1 && String(linked.note).includes('shipped from') && String(linked.note).includes('customer sent there'),
+  `rest_of_sale: SO-${so1.id} linked to sale #${rs1.id} with its warehouse transfer; sale note "${linked.note}"`)
 if (fails.length) { console.error(`\n${fails.length} check(s) failed`); process.exit(1) }
 console.log('\nall checks passed')
