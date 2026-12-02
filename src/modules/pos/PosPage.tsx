@@ -1,7 +1,7 @@
 import { useMemo, useState } from 'react'
 import { useQueryClient } from '@tanstack/react-query'
 import { AlertTriangle, ClipboardList, Minus, Plus, Trash2 } from 'lucide-react'
-import { rpc } from '../../lib/supabase'
+import { must, rpc, supabase } from '../../lib/supabase'
 import { useAuth } from '../../lib/auth'
 import { findByCode, useAvailability, useBoms, useCustomers, useItems, useLocations, useSettings } from '../../lib/queries'
 import { addDays, date, money, nextOpenDay, qty as fmtQty, today } from '../../lib/format'
@@ -194,7 +194,7 @@ export function PosPage() {
                     </div>
                     {l.qty > avail(l.item_id) && store && (
                       <ShortOptions item={it} want={l.qty} here={avail(l.item_id)} store={store} locations={locations ?? []} at={availability.at} customerId={customerId}
-                        onSetQty={(q) => setQty(l.item_id, q)} />
+                        customers={customers ?? []} onCustomer={setCustomerId} onSetQty={(q) => setQty(l.item_id, q)} />
                     )}
                   </li>
                 )
@@ -258,13 +258,18 @@ export function PosPage() {
 // 1. go to another store that has it, 2. get the rest tomorrow from the warehouse (a pickup order here,
 // shipped overnight), or 3. buy what we have. Stock the warehouse can't cover waits for the next delivery.
 const WAREHOUSE_DAYS = 1   // warehouse → store: overnight
-function ShortOptions({ item, want, here, store, locations, at, customerId, onSetQty }: {
+function ShortOptions({ item, want, here, store, locations, at, customerId, customers, onCustomer, onSetQty }: {
   item: ItemOverview; want: number; here: number; store: number; locations: Location[]
-  at: (itemId: number, locationId: number) => { available: number; eta: string } | undefined; customerId: string; onSetQty: (q: number) => void
+  at: (itemId: number, locationId: number) => { available: number; eta: string } | undefined; customerId: string
+  customers: { id: number; name: string }[]; onCustomer: (id: string) => void; onSetQty: (q: number) => void
 }) {
   const qc = useQueryClient()
   const toast = useToast()
   const [busy, setBusy] = useState(false)
+  // A walk-in who wants the rest just gives a name (and a phone if they like): they're added as a customer
+  // so the pickup order is in their name, and today's sale is attached to them too.
+  const [name, setName] = useState('')
+  const [phone, setPhone] = useState('')
   const rest = want - here
   const has = (l: Location) => Math.max(0, Number(at(item.id, l.id)?.available ?? 0))
   const stores = locations.filter((l) => l.kind === 'store' && l.id !== store && has(l) > 0).sort((a, b) => has(b) - has(a))
@@ -276,9 +281,15 @@ function ShortOptions({ item, want, here, store, locations, at, customerId, onSe
   async function orderRest() {
     setBusy(true)
     try {
-      await rpc('create_sales_order', { p_customer_id: Number(customerId), p_location_id: store, p_requested_date: ready, p_lines: [{ item_id: item.id, qty: rest }], p_note: fromWarehouse >= rest ? 'Rest of a register sale: ship from the warehouse' : 'Rest of a register sale' })
+      let cid = Number(customerId)
+      if (!cid) {
+        const known = customers.find((c) => c.name.trim().toLowerCase() === name.trim().toLowerCase())
+        cid = known?.id ?? (await must(supabase.from('customers').insert({ name: name.trim(), phone: phone.trim() || null, kind: 'individual' }).select('id').single()) as { id: number }).id
+        onCustomer(String(cid))
+      }
+      await rpc('create_sales_order', { p_customer_id: cid, p_location_id: store, p_requested_date: ready, p_lines: [{ item_id: item.id, qty: rest }], p_note: fromWarehouse >= rest ? 'Rest of a register sale: ship from the warehouse' : 'Rest of a register sale' })
       await qc.invalidateQueries()
-      toast(`Pickup order placed for ${fmtQty(rest)} ${item.name}, ready ${date(ready)}`)
+      toast(`Pickup order placed for ${fmtQty(rest)} ${item.name}, ready ${date(ready)}${customerId ? '' : ` for ${name.trim()}`}`)
       onSetQty(here)
     } catch (e) { toast(e instanceof Error ? e.message : 'That didn\'t work', 'error') } finally { setBusy(false) }
   }
@@ -297,9 +308,16 @@ function ShortOptions({ item, want, here, store, locations, at, customerId, onSe
             {fromWarehouse >= rest
               ? <>the warehouse has {fmtQty(fromWarehouse)}, so the other {fmtQty(rest)} can be here {date(tomorrow)} (pickup order here).</>
               : <>the warehouse has {fmtQty(fromWarehouse)}, not enough; the other {fmtQty(rest)} should be in by {date(ready)}.</>}
-            {!customerId && <span className="text-zinc-600"> Pick the customer below first.</span>}
+            {!customerId && (
+              <span className="mt-1.5 flex gap-1.5">
+                <input value={name} onChange={(e) => setName(e.target.value)} placeholder="Customer name" aria-label="Customer name for the pickup order"
+                  className="h-7 min-w-0 flex-1 rounded border border-zinc-300 bg-white px-2 text-xs" />
+                <input value={phone} onChange={(e) => setPhone(e.target.value)} placeholder="Phone (optional)" aria-label="Customer phone"
+                  className="h-7 w-28 rounded border border-zinc-300 bg-white px-2 text-xs" />
+              </span>
+            )}
           </span>
-          <Button size="sm" className="shrink-0 whitespace-nowrap" disabled={!customerId} busy={busy} onClick={orderRest}><ClipboardList className="size-3.5" />Order the rest</Button>
+          <Button size="sm" className="shrink-0 whitespace-nowrap" disabled={!customerId && !name.trim()} busy={busy} onClick={orderRest}><ClipboardList className="size-3.5" />Order the rest</Button>
         </li>
         {here > 0 && (
           <li className="flex items-center justify-between gap-2">
