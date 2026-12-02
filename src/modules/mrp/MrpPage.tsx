@@ -1,4 +1,4 @@
-import { useState, type ReactNode } from 'react'
+import { useEffect, useState, type ReactNode } from 'react'
 import { useQueryClient } from '@tanstack/react-query'
 import { ArrowRight, ChevronDown, ChevronRight, Pencil, Send } from 'lucide-react'
 import { must, rpc, supabase } from '../../lib/supabase'
@@ -35,6 +35,8 @@ export function MrpPage() {
   const linked = useLinkedId()
   const [selected, setPicked] = useState<number | null>(linked ?? remembered())
   const setSelected = (id: number) => { setPicked(id); try { localStorage.setItem(REMEMBER, String(id)) } catch { /* private window: just don't remember */ } }
+  // A new ?open= link while MRP is already open switches to that item too.
+  useEffect(() => { if (linked) setPicked(linked) }, [linked])
 
 
   if (isLoading) return <Spinner />
