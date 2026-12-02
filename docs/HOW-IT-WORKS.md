@@ -145,14 +145,14 @@ The interactive version is the **System Map** artifact; this file is the same fa
 - **If Wright asks** "why not just use the actual lead time for planning?": we could. Right now MRP and the reorder point use the quoted lead time, so a late supplier like Kraft & Crate (16.2 vs 14 days) eats into safety stock. The scorecard is how a manager catches that and either replaces them or raises the lead time on the item.
 
 ### Replenishment
-- **ABC classes (Dec 1, migration 0026):** items are ranked by yearly dollar usage (annual demand × average cost). The items making up the top 80% are **A**, up to 95% **B**, the rest **C** (cutoffs in Settings). Each class has its own service level z in Settings (A 2.33 ≈ 99%, B 1.65 ≈ 95%, C 1.28 ≈ 90%), which sets safety stock in the reorder point and the order-up-to level. EOQ doesn't use the class: it only trades ordering cost against holding cost. Example: Sparkling Water is A, so ROP = 58.3 + 2.33 × 15.525 × √3 = 120.9.
-- **If Wright asks** "why does ABC change the reorder point but not the EOQ?": ABC says how much a stockout matters, which is a service-level decision (safety stock). EOQ answers a different question, how big each order should be, from ordering and holding costs.
 - Computed in `v_replenishment` from daily usage (sales + units used in sold boxes + production issues) over the Settings window, counting zero days:
   - **ROP** = d̄ × L + z × σ × √L
   - **EOQ** = √(2DS ÷ H), with D = d̄ × 365 and H = holding rate × average cost
   - **Periodic review:** order up to d̄(R + L) + zσ√(R + L), minus on hand + on order
   - **Inventory position** = on hand + on order − committed to open sales orders (migration 0021, the textbook version)
   - **Order-by:** today if at or below ROP, else the first day usage brings it to or below ROP: today + ⌈(on hand + on order − ROP) ÷ d̄⌉ (rounded up, migration 0015, so "today" always means "at the reorder point now")
+- **z:** one service level for every item (Settings, 1.65 ≈ 95% in stock during lead time). ABC classes (a different z for A, B and C items) were tried on Dec 1 and taken back out to keep it simple (migration 0030 restores the view as it was in 0021).
+- **If Wright asks** "why not ABC classes?": we could give the high-dollar items a higher z, but one z keeps every reorder point explained with the same formula and inputs. ABC would only change safety stock (and so the ROP), not the EOQ.
 - **Affects:** nothing is ordered on this page. Its numbers drive Suggested POs and the order calendar on Purchase Orders, and Suggested work orders on Production. Settings changes (S, H, z, R) recalculate all of them immediately.
 - **If Wright asks** "why is the cola EOQ so big?": it's cheap to hold ($0.43 × 25%), so bigger, less frequent orders cost less overall.
 - **On screen:** a legend shows the formula for the current method and the Settings inputs (z, S, H, R, the usage window), then the item list with Order by and the suggested quantity. Click an item for its math. Periodic review is shown as the other policy from class (its order-up-to math), but the store's suggestions use the reorder point.
