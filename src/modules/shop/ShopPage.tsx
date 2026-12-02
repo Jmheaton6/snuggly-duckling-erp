@@ -3,7 +3,7 @@ import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { Camera, ChevronUp, LogOut, MapPin, Minus, Plus, Search, ShoppingBag, X } from 'lucide-react'
 import { must, rpc, supabase } from '../../lib/supabase'
 import { useAuth } from '../../lib/auth'
-import { findByCode, useLocations } from '../../lib/queries'
+import { findByCode, useLocations, useSettings } from '../../lib/queries'
 import { addDays, date, docNo, isSunday, money, nextOpenDay, today } from '../../lib/format'
 import { useRealtimeSync } from '../../lib/realtime'
 import { useToast } from '../../lib/toast'
@@ -55,12 +55,19 @@ export function ShopPage() {
     },
   })
 
-  const pickup = (locations ?? []).filter((l) => l.kind !== 'hold')
+  // Stores for everyone; the Warehouse & Kitchen only for business customers with a large order (Settings).
+  const me = useQuery({ queryKey: ['customers', 'me', profile?.customer_id], enabled: !!profile?.customer_id,
+    queryFn: () => must(supabase.from('customers').select('kind').eq('id', profile!.customer_id!).single()) as Promise<{ kind: string }> })
+  const minWarehouse = Number(useSettings().get('warehouse_pickup_min') ?? 250)
+  const business = me.data?.kind === 'business'
+  const pickup = (locations ?? []).filter((l) => l.kind === 'store' || (l.kind === 'warehouse' && business))
   const avail = (itemId: number, loc: number) => catalog.data?.stock.find((s) => s.item_id === itemId && s.location_id === loc)
   const items = (catalog.data?.items ?? []).filter((i) => !term || i.name.toLowerCase().includes(term.toLowerCase()))
   const byId = new Map((catalog.data?.items ?? []).map((i) => [i.id, i]))
   const cartLines = Object.entries(cart).filter(([, n]) => n > 0).map(([id, n]) => ({ item: byId.get(Number(id))!, n })).filter((l) => l.item)
   const subtotal = cartLines.reduce((s, l) => s + l.n * l.item.price, 0)
+  const canPickupAt = (id: number) => (locations ?? []).find((l) => l.id === id)?.kind !== 'warehouse' || (business && subtotal >= minWarehouse)
+  const warehouseTooSmall = !canPickupAt(Number(pickupAt))
   const setN = (id: number, n: number) => setCart((c) => ({ ...c, [id]: Math.max(0, n) }))
 
   const qtyPrompt = useQtyPrompt((code) => onScan(code))
@@ -193,7 +200,7 @@ export function ShopPage() {
                 <div className="grid grid-cols-2 gap-2">
                   <Field label="Pick up at">
                     <Select value={pickupAt} onChange={(e) => setPickupAt(e.target.value)}>
-                      {pickup.map((l) => <option key={l.id} value={l.id}>{l.name}</option>)}
+                      {pickup.map((l) => <option key={l.id} value={l.id}>{l.name}{l.kind === 'warehouse' ? ` (orders ${money(minWarehouse)}+)` : ''}</option>)}
                     </Select>
                   </Field>
                   <Field label="Pick up on" hint={isSunday(pickupOn) ? <span className="text-red-600">We're closed Sundays</span> : undefined}>
@@ -212,7 +219,7 @@ export function ShopPage() {
                         </div>
                         {short && (() => {
                           // Options when the pickup store is short: wait for the rest, or pick up where it's in stock now.
-                          const others = pickup.filter((l) => l.id !== Number(pickupAt)).map((l) => ({ l, n: Math.max(0, avail(item.id, l.id)?.available ?? 0) })).filter((x) => x.n > 0)
+                          const others = pickup.filter((l) => l.id !== Number(pickupAt) && canPickupAt(l.id)).map((l) => ({ l, n: Math.max(0, avail(item.id, l.id)?.available ?? 0) })).filter((x) => x.n > 0)
                           const all = others.filter((x) => x.n >= n)
                           return (
                             <div className="mt-1 space-y-0.5 text-xs">
@@ -230,7 +237,8 @@ export function ShopPage() {
                 <div className="flex justify-between border-t border-zinc-100 pt-2 font-semibold"><span>Subtotal</span><span className="num">{money(subtotal)}</span></div>
                 <p className="text-xs text-zinc-600">Tax is added and you pay at pickup.</p>
                 <ErrorNote error={error} />
-                <Button variant="primary" className="w-full" busy={busy} disabled={isSunday(pickupOn)} onClick={placeOrder}>Place pickup order</Button>
+                {warehouseTooSmall && <p className="text-xs text-red-700">Warehouse & Kitchen pickup is for business orders of {money(minWarehouse)} or more. Pick a store, or add to the order.</p>}
+                <Button variant="primary" className="w-full" busy={busy} disabled={isSunday(pickupOn) || warehouseTooSmall} onClick={placeOrder}>Place pickup order</Button>
               </div>
             )}
           </Card>

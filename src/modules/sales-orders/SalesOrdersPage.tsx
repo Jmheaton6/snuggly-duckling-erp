@@ -2,7 +2,7 @@ import { useState } from 'react'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { ArrowRightLeft, Check, Plus, Receipt, X } from 'lucide-react'
 import { must, rpc, supabase } from '../../lib/supabase'
-import { useAvailability, useCustomers, useItems, useLocations } from '../../lib/queries'
+import { useAvailability, useCustomers, useItems, useLocations, useSettings } from '../../lib/queries'
 import { addDays, date, dateTime, docNo, isSunday, money, nextOpenDay, qty, today } from '../../lib/format'
 import { useToast } from '../../lib/toast'
 import type { SalesOrderLineRow, SalesOrderRow } from '../../lib/types'
@@ -184,6 +184,7 @@ export function NewOrderModal({ open, onClose, onCreated }: { open: boolean; onC
   const { data: locations } = useLocations()
   const { data: items } = useItems()
   const availability = useAvailability()
+  const settings = useSettings()
   const qc = useQueryClient()
   const toast = useToast()
   const [customer, setCustomer] = useState('')
@@ -194,6 +195,12 @@ export function NewOrderModal({ open, onClose, onCreated }: { open: boolean; onC
   const [error, setError] = useState<unknown>(null)
   const sellable = (items ?? []).filter((i) => i.kind !== 'component' && i.active)
   const valid = lines.filter((l) => l.item_id && Number(l.qty) > 0)
+  // Warehouse & Kitchen pickup: business customers with an order of at least the Settings minimum (the database checks too).
+  const minWarehouse = Number(settings.get('warehouse_pickup_min') ?? 250)
+  const subtotal = valid.reduce((s, l) => s + Number(l.qty) * Number(sellable.find((x) => x.id === Number(l.item_id))?.price ?? 0), 0)
+  const business = customers?.find((c) => c.id === Number(customer))?.kind === 'business'
+  const warehouseOk = business && subtotal >= minWarehouse
+  const atWarehouse = locations?.find((l) => l.id === Number(location))?.kind === 'warehouse'
   const set = (i: number, k: keyof DraftLine, v: string) => setLines((ls) => ls.map((l, j) => (j === i ? { ...l, [k]: v } : l)))
 
   async function save() {
@@ -212,7 +219,7 @@ export function NewOrderModal({ open, onClose, onCreated }: { open: boolean; onC
 
   return (
     <Modal open={open} onClose={onClose} title="New sales order" wide
-      footer={<><Button onClick={onClose}>Cancel</Button><Button variant="primary" busy={busy} disabled={!customer || !valid.length || isSunday(pickup)} onClick={save}>Place order</Button></>}>
+      footer={<><Button onClick={onClose}>Cancel</Button><Button variant="primary" busy={busy} disabled={!customer || !valid.length || isSunday(pickup) || (atWarehouse && !warehouseOk)} onClick={save}>Place order</Button></>}>
       <div className="grid grid-cols-3 gap-3">
         <Field label="Customer">
           <Select value={customer} onChange={(e) => setCustomer(e.target.value)}>
@@ -220,9 +227,9 @@ export function NewOrderModal({ open, onClose, onCreated }: { open: boolean; onC
             {(customers ?? []).map((c) => <option key={c.id} value={c.id}>{c.name}</option>)}
           </Select>
         </Field>
-        <Field label="Pickup location">
+        <Field label="Pickup location" hint={atWarehouse && !warehouseOk ? <span className="text-red-600">Business orders of {money(minWarehouse)}+ only</span> : undefined}>
           <Select value={location} onChange={(e) => setLocation(e.target.value)}>
-            {(locations ?? []).filter((l) => l.kind !== 'hold').map((l) => <option key={l.id} value={l.id}>{l.name}</option>)}
+            {(locations ?? []).filter((l) => l.kind !== 'hold').map((l) => <option key={l.id} value={l.id}>{l.name}{l.kind === 'warehouse' ? ` (business, ${money(minWarehouse)}+)` : ''}</option>)}
           </Select>
         </Field>
         <Field label="Pickup date" hint={isSunday(pickup) ? <span className="text-red-600">Closed Sundays</span> : undefined}>

@@ -162,6 +162,9 @@ check(poErr.includes('is not supplied by'), `a PO refuses an item its supplier d
 check((await as(EMMA, `select create_sales_order(1, 1, current_date + 1, '[{"item_id":6,"qty":2}]')`)) === 'allowed', 'customer can place a pickup order')
 const emmaOrder = await one(`select customer_id, source from sales_orders order by id desc limit 1`)
 check(Number(emmaOrder.customer_id) === 7 && emmaOrder.source === 'portal', 'portal order is forced onto the customer\'s own account')
+check((await as(EMMA, `select create_sales_order(1, 3, current_date + 1, '[{"item_id":6,"qty":300}]')`)).includes('business orders only'), 'an individual cannot pick up at the warehouse')
+check((await as(CASHIER, `select create_sales_order(1, 3, current_date + 1, '[{"item_id":6,"qty":10}]')`)).includes('at least $250'), 'a small business order cannot pick up at the warehouse')
+check((await as(CASHIER, `select create_sales_order(1, 3, current_date + 1, '[{"item_id":6,"qty":200}]')`)) === 'allowed', 'a business order of $258 can pick up at the warehouse')
 check((await as(EMMA, `select adjust_stock(6, 1, 'COUNT', p_new_qty => 0)`)).includes('not allowed'), 'customer cannot adjust stock')
 check((await as(EMMA, `select reset_demo('x')`)).includes('not allowed'), 'customer cannot reset the demo')
 

@@ -1,6 +1,6 @@
 import { useMemo, useState } from 'react'
 import { useQueryClient } from '@tanstack/react-query'
-import { AlertTriangle, ArrowRightLeft, ClipboardList, Minus, Plus, Trash2 } from 'lucide-react'
+import { AlertTriangle, ClipboardList, Minus, Plus, Trash2 } from 'lucide-react'
 import { rpc } from '../../lib/supabase'
 import { useAuth } from '../../lib/auth'
 import { findByCode, useAvailability, useBoms, useCustomers, useItems, useLocations, useSettings } from '../../lib/queries'
@@ -254,46 +254,60 @@ export function PosPage() {
   )
 }
 
-// What the customer can do when they want more than this store has: take what's here, get it moved here,
-// go to another location, or order the rest for pickup (ready by the next delivery or lead time).
+// What the customer can do when they want more than this store has, in three options:
+// 1. go to another store that has it, 2. get the rest tomorrow from the warehouse (a pickup order here,
+// shipped overnight), or 3. buy what we have. Stock the warehouse can't cover waits for the next delivery.
+const WAREHOUSE_DAYS = 1   // warehouse → store: overnight
 function ShortOptions({ item, want, here, store, locations, at, customerId, onSetQty }: {
   item: ItemOverview; want: number; here: number; store: number; locations: Location[]
   at: (itemId: number, locationId: number) => { available: number; eta: string } | undefined; customerId: string; onSetQty: (q: number) => void
 }) {
   const qc = useQueryClient()
   const toast = useToast()
-  const [busy, setBusy] = useState<string | null>(null)
+  const [busy, setBusy] = useState(false)
   const rest = want - here
-  const others = locations.filter((l) => l.kind !== 'hold' && l.id !== store).map((l) => ({ l, a: Number(at(item.id, l.id)?.available ?? 0) })).filter((x) => x.a > 0).sort((a, b) => b.a - a.a)
-  const best = others[0]
+  const has = (l: Location) => Math.max(0, Number(at(item.id, l.id)?.available ?? 0))
+  const stores = locations.filter((l) => l.kind === 'store' && l.id !== store && has(l) > 0).sort((a, b) => has(b) - has(a))
+  const warehouse = locations.find((l) => l.kind === 'warehouse')
+  const fromWarehouse = warehouse ? has(warehouse) : 0
+  const tomorrow = nextOpenDay(addDays(today(), WAREHOUSE_DAYS))
   const eta = at(item.id, store)?.eta
-  const ready = nextOpenDay(eta && eta > today() ? eta : addDays(today(), 1))
-  async function run(key: string, fn: string, args: Record<string, unknown>, done: string, after: () => void) {
-    setBusy(key)
-    try { await rpc(fn, args); await qc.invalidateQueries(); toast(done); after() } catch (e) { toast(e instanceof Error ? e.message : 'That didn\'t work', 'error') } finally { setBusy(null) }
+  const ready = fromWarehouse >= rest ? tomorrow : nextOpenDay(eta && eta > tomorrow ? eta : tomorrow)
+  async function orderRest() {
+    setBusy(true)
+    try {
+      await rpc('create_sales_order', { p_customer_id: Number(customerId), p_location_id: store, p_requested_date: ready, p_lines: [{ item_id: item.id, qty: rest }], p_note: fromWarehouse >= rest ? 'Rest of a register sale: ship from the warehouse' : 'Rest of a register sale' })
+      await qc.invalidateQueries()
+      toast(`Pickup order placed for ${fmtQty(rest)} ${item.name}, ready ${date(ready)}`)
+      onSetQty(here)
+    } catch (e) { toast(e instanceof Error ? e.message : 'That didn\'t work', 'error') } finally { setBusy(false) }
   }
   return (
     <div className="mt-2 space-y-1.5 rounded-md bg-gold-50 px-2.5 py-2 text-xs text-zinc-800">
-      <p className="font-medium text-gold-900">Only {fmtQty(here)} here. {fmtQty(rest)} more needed:</p>
-      <ul className="space-y-1">
-        {here > 0 && <li className="flex items-center justify-between gap-2"><span>Sell the {fmtQty(here)} we have now</span><Button size="sm" onClick={() => onSetQty(here)}>Sell {fmtQty(here)}</Button></li>}
-        {others.length > 0 && (
+      <p className="font-medium text-gold-900">Only {fmtQty(here)} here. The customer wants {fmtQty(want)}. Options:</p>
+      <ol className="list-decimal space-y-1.5 pl-4">
+        <li>
+          <b className="font-medium">Another store:</b>{' '}
+          {stores.length === 0 ? 'no other store has it.' : stores.map((l, k) => <span key={l.id}>{k > 0 && ' · '}{l.name} has {fmtQty(has(l))}{has(l) >= want ? ` (all ${fmtQty(want)})` : ''}</span>)}
+          {stores.some((l) => has(l) >= want) && <span className="text-zinc-600"> · send the customer there</span>}
+        </li>
+        <li className="flex items-start justify-between gap-2">
+          <span>
+            <b className="font-medium">Rest {fromWarehouse >= rest ? 'tomorrow' : 'later'}:</b>{' '}
+            {fromWarehouse >= rest
+              ? <>the warehouse has {fmtQty(fromWarehouse)}, so the other {fmtQty(rest)} can be here {date(tomorrow)} (pickup order here).</>
+              : <>the warehouse has {fmtQty(fromWarehouse)}, not enough; the other {fmtQty(rest)} should be in by {date(ready)}.</>}
+            {!customerId && <span className="text-zinc-600"> Pick the customer below first.</span>}
+          </span>
+          <Button size="sm" className="shrink-0 whitespace-nowrap" disabled={!customerId} busy={busy} onClick={orderRest}><ClipboardList className="size-3.5" />Order the rest</Button>
+        </li>
+        {here > 0 && (
           <li className="flex items-center justify-between gap-2">
-            <span>{others.map((o) => `${o.l.name.replace(' & Kitchen', '')} has ${fmtQty(o.a)}`).join(' · ')}</span>
-            {item.kind !== 'kit' && best && <Button size="sm" className="shrink-0 whitespace-nowrap" busy={busy === 'move'}
-              onClick={() => run('move', 'transfer_stock', { p_item_id: item.id, p_from_location_id: best.l.id, p_to_location_id: store, p_qty: Math.min(rest, best.a), p_note: 'For a sale at the register' },
-                `Moved ${fmtQty(Math.min(rest, best.a))} ${item.name} here from ${best.l.name}`, () => {})}>
-              <ArrowRightLeft className="size-3.5" />Move {fmtQty(Math.min(rest, best.a))} here</Button>}
+            <span><b className="font-medium">Buy what we have:</b> sell the {fmtQty(here)} here now.</span>
+            <Button size="sm" className="shrink-0" onClick={() => onSetQty(here)}>Sell {fmtQty(here)}</Button>
           </li>
         )}
-        <li className="flex items-center justify-between gap-2">
-          <span>Pickup order for the other {fmtQty(rest)}: ready about {date(ready)} (next delivery or lead time){!customerId && ' · pick the customer below first'}</span>
-          <Button size="sm" className="shrink-0 whitespace-nowrap" disabled={!customerId} busy={busy === 'so'}
-            onClick={() => run('so', 'create_sales_order', { p_customer_id: Number(customerId), p_location_id: store, p_requested_date: ready, p_lines: [{ item_id: item.id, qty: rest }] },
-              `Pickup order placed for ${fmtQty(rest)} ${item.name}, ready about ${date(ready)}`, () => onSetQty(here))}>
-            <ClipboardList className="size-3.5" />Order the rest</Button>
-        </li>
-      </ul>
+      </ol>
     </div>
   )
 }
