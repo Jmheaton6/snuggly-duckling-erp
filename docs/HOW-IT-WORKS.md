@@ -52,13 +52,14 @@ The interactive version is the **System Map** artifact; this file is the same fa
 ## Sell
 
 ### Point of Sale
-- **More than the store has (Dec 1):** type any quantity. A line over what this store has turns yellow *before* Charge and lists the options: **Sell N** (what's here), where else it is ("Warehouse has 32 · Riverside has 22") with **Move N here** (a transfer), and **Order the rest** (a pickup order for the remainder, ready by the next delivery or lead time; needs the customer picked). Charge waits ("Fix the short lines first"). Lines that share parts (a box packed at the counter + loose Colas) are added up and checked too.
+- **More than the store has (Dec 1):** type any quantity. A line over what this store has turns yellow *before* Charge with three options: **1. Another store** (which stores have it, and whether one has all of it: send the customer there); **2. Rest tomorrow** (if the warehouse has enough, **Order the rest** makes a pickup order here for tomorrow, shipped overnight; if not, it shows when the next delivery should cover it; needs the customer picked); **3. Buy what we have** (**Sell N**). Charge waits ("Fix the short lines first"). Lines that share parts (a box packed at the counter + loose Colas) are added up and checked too.
 - **Does:** scan or search items, discounts, tax, cash change, printed receipt. A line discount can't be more than the line (the screen stops at the line total and `post_sale` refuses more, migration 0017); the order discount was already capped at the ticket.
 - **Lives:** POS page → `post_sale` → `sales`, `sale_lines`, `inventory_txns`, `journal_lines`.
 - **Affects:** on hand at that store; Dr Cash / Dr Discounts / Cr Revenue / Cr Tax Payable; Dr COGS / Cr Inventory at average cost; shop availability; MRP on hand. Gift boxes use packed boxes first, then backflush their components.
 - **If Wright asks** "where does COGS come from?": qty × the item's average cost at that moment.
 
 ### Sales orders and the customer shop
+- **Warehouse pickup (Dec 1, migration 0027):** only business customers with an order of at least the Settings **Warehouse pickup minimum** ($250, before tax) can pick up at the Warehouse & Kitchen; everyone else picks up at a store. `create_sales_order` refuses anything else; the shop only lists the warehouse for business customers and the staff form greys it out with the reason. Every past warehouse pickup in the history was a business order of $311 or more.
 - **Shop options (Dec 1):** a cart line the pickup store can't fill shows what's ready now, when the rest arrives, what other locations have today, and a one-tap switch to a location that has it all.
 - **Move N from warehouse (Dec 1):** moves what this store still needs for the line *and* any earlier-pickup orders ahead of it (`v_sales_order_lines.short`, migration 0025), so one click clears the backorder; a note says how much covers earlier orders. The shop's product quantity can be typed (for big orders from a phone).
 - **Demo customer:** Dr. Zach Wright, login zach.wright@example.com (made by `cli-setup.ts users`; kept by Reset demo).
