@@ -34,6 +34,17 @@ export function useAvailability() {
   return { ...q, at }
 }
 
+// When `short` more of an item can be ready at a location, and why (item_eta_plan: warehouse stock, open POs and work
+// orders, then for made items and boxes, when their missing ingredients arrive + a day to make).
+export type Eta = { date: string; why: string }
+export function useEta(itemId: number | null | undefined, short: number, locationId: number | null | undefined) {
+  return useQuery({
+    enabled: !!itemId && short > 0,
+    queryKey: ['stock', 'purchase_orders', 'production_orders', 'eta', itemId, short, locationId],
+    queryFn: () => rpc<Eta>('item_eta_plan', { p_item_id: itemId, p_short: short, p_location_id: locationId ?? null }),
+  })
+}
+
 // Barcode or SKU → item. Scanners sometimes report a UPC-A as 13-digit EAN with a leading 0.
 export function findByCode<T extends { barcode: string; sku: string }>(items: T[] | undefined, raw: string): T | undefined {
   const code = raw.trim()

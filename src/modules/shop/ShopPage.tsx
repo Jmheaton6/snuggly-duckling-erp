@@ -3,7 +3,7 @@ import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { Camera, ChevronUp, LogOut, MapPin, Minus, Plus, Search, ShoppingBag, X } from 'lucide-react'
 import { must, rpc, supabase } from '../../lib/supabase'
 import { useAuth } from '../../lib/auth'
-import { findByCode, useLocations, useSettings } from '../../lib/queries'
+import { findByCode, useEta, useLocations, useSettings } from '../../lib/queries'
 import { addDays, date, docNo, isSunday, money, nextOpenDay, today } from '../../lib/format'
 import { useRealtimeSync } from '../../lib/realtime'
 import { useToast } from '../../lib/toast'
@@ -223,7 +223,7 @@ export function ShopPage() {
                           const all = others.filter((x) => x.n >= n)
                           return (
                             <div className="mt-1 space-y-0.5 text-xs">
-                              <p className="text-gold-800">{Math.max(0, a.available)} ready now at {pickup.find((l) => l.id === Number(pickupAt))?.name}; the rest should be in by {date(a.eta)}</p>
+                              <p className="text-gold-800">{Math.max(0, a.available)} ready now at {pickup.find((l) => l.id === Number(pickupAt))?.name}; the rest should be in by <RestDate itemId={item.id} short={n - Math.max(0, a.available)} locationId={Number(pickupAt)} /></p>
                               {others.length > 0 && <p className="text-zinc-700">Ready today elsewhere: {others.map((x) => `${x.l.name} ${x.n}`).join(' · ')}</p>}
                               {all.map((x) => <button key={x.l.id} onClick={() => setPickupAt(String(x.l.id))} className="block font-medium text-gold-800 hover:underline">Pick up at {x.l.name} instead: all {n} ready now</button>)}
                             </div>
@@ -277,4 +277,11 @@ export function ShopPage() {
       {qtyPrompt.prompt}
     </div>
   )
+}
+
+// When the rest can be ready at the pickup store: warehouse stock, deliveries on the way, or (for boxes and made items)
+// when their ingredients arrive plus a day to make. Customers see the date only.
+function RestDate({ itemId, short, locationId }: { itemId: number; short: number; locationId: number }) {
+  const eta = useEta(itemId, short, locationId)
+  return <>{eta.data ? date(eta.data.date) : '…'}</>
 }

@@ -256,5 +256,31 @@ const whAfter = Number((await one(`select stock_qty(${kit.id}, 3) n`)).n), store
 check(kitSo.id != null && Number(tr.qty) === want && Number(tr.packed) === 12 && Number(boxIn.qty) === 12 && compsUsed && compsDown
   && Math.abs(Number(boxIn.unit_cost) * 12 - compCost) < 0.01 && whAfter === 0 && storeAfter === storeBefore + want,
   `rest_of_sale, gift boxes: ${want} ${kit.name} (warehouse had ${packedBefore} packed) → packed 12 at $${Number(boxIn.unit_cost).toFixed(4)} (= component cost), TR-${tr.id} moved ${want}, SO-${kitSo.id} placed`)
+// Estimated dates from materials. Movie Night Box with only 5 gift boxes at the warehouse and a 500-box PO on the way:
+// 60 boxes are ready the day after that PO arrives, not tomorrow. Then make_work_orders dates its work order the same way,
+// and with Cheddar Popcorn out it makes a Cheddar Popcorn work order first.
+const mnb = await one(`select id from items where name = 'Movie Night Box'`)
+const giftBox = await one(`select id, supplier_id from items where name = 'Gift Box'`)
+const cheddarPop = await one(`select id from items where name = 'Cheddar Popcorn 8 oz'`)
+await db.exec(`update production_orders set status = 'cancelled' where item_id in (${mnb.id}, ${cheddarPop.id}) and status in ('planned', 'in_progress');
+  update po_lines set qty_received = qty_ordered where item_id = ${giftBox.id}`)
+for (const c of await q(`select component_id from bom_lines where parent_id = ${mnb.id}`))
+  await db.exec(`select adjust_stock(${c.component_id}, 3, 'COUNT', p_new_qty => ${c.component_id === giftBox.id ? 5 : 1000})`)
+await db.exec(`select adjust_stock(${mnb.id}, 3, 'COUNT', p_new_qty => 0)`)
+const gbPo = await one(`select create_purchase_order(${giftBox.supplier_id}, 3, '[{"item_id":${giftBox.id},"qty":500}]') id`)
+const gbDue = (await one(`select expected_date::text d from purchase_orders where id = ${gbPo.id}`)).d as string
+const plusDays = async (d: string, n: number) => (await one(`select ('${d}'::date + ${n})::text d`)).d as string
+const etaA = (await one(`select item_eta_plan(${mnb.id}, 60, 1) p`)).p as { date: string; why: string }
+check(etaA.date === await plusDays(gbDue, 1) && etaA.why.includes('Gift Box short 55') && etaA.why.includes(`PO-${String(gbPo.id).padStart(5, '0')}`),
+  `eta from materials: 60 Movie Night Box → ${etaA.date} (gift box PO due ${gbDue} + 1 day): "${etaA.why}"`)
+const wosA = (await one(`select make_work_orders(${mnb.id}, 60) w`)).w as { id: number; item: string; qty: number; due: string }[]
+const etaA2 = (await one(`select item_eta_plan(${mnb.id}, 60, 1) p`)).p as { date: string; why: string }
+check(wosA.length === 1 && wosA[0].due === etaA.date && etaA2.date === etaA.date && etaA2.why.includes(`WO-${String(wosA[0].id).padStart(5, '0')}`),
+  `make_work_orders: WO-${wosA[0]?.id} for 60 Movie Night Box due ${wosA[0]?.due}; the order's date now comes from it ("${etaA2.why}")`)
+await db.exec(`update production_orders set status = 'cancelled' where id = ${wosA[0].id};
+  select adjust_stock(${giftBox.id}, 3, 'COUNT', p_new_qty => 1000); select adjust_stock(${cheddarPop.id}, 3, 'COUNT', p_new_qty => 0)`)
+const wosB = (await one(`select make_work_orders(${mnb.id}, 10) w`)).w as { id: number; item: string; qty: number; due: string }[]
+check(wosB.length === 2 && wosB[0].item === 'Cheddar Popcorn 8 oz' && Number(wosB[0].qty) >= 10 && wosB[1].item === 'Movie Night Box' && wosB[1].due === await plusDays(wosB[0].due, 1),
+  `make_work_orders with Cheddar Popcorn out: ${wosB.map((w) => `WO-${w.id} ${w.qty} ${w.item} due ${w.due}`).join(', then ')}`)
 if (fails.length) { console.error(`\n${fails.length} check(s) failed`); process.exit(1) }
 console.log('\nall checks passed')

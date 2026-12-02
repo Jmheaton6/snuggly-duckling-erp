@@ -3,7 +3,7 @@ import { useQueryClient } from '@tanstack/react-query'
 import { AlertTriangle, ClipboardList, Minus, Plus, Trash2 } from 'lucide-react'
 import { must, rpc, supabase } from '../../lib/supabase'
 import { useAuth } from '../../lib/auth'
-import { findByCode, useAvailability, useBoms, useCustomers, useItems, useLocations, useSettings } from '../../lib/queries'
+import { findByCode, useAvailability, useBoms, useCustomers, useEta, useItems, useLocations, useSettings } from '../../lib/queries'
 import { addDays, date, docNo, money, nextOpenDay, qty as fmtQty, today } from '../../lib/format'
 import { useToast } from '../../lib/toast'
 import type { ItemOverview, Location } from '../../lib/types'
@@ -302,9 +302,11 @@ function ShortOptions({ item, want, here, store, locations, at, customerId, cust
   const warehouse = locations.find((l) => l.kind === 'warehouse')
   const fromWarehouse = warehouse ? has(warehouse) : 0
   const tomorrow = nextOpenDay(addDays(today(), WAREHOUSE_DAYS))
-  const eta = at(item.id, store)?.eta
   const ships = !!warehouse && fromWarehouse >= rest
-  const ready = ships ? tomorrow : nextOpenDay(eta && eta > tomorrow ? eta : tomorrow)
+  // Not enough at the warehouse: the same date the pickup order will show (deliveries on the way, or for boxes and
+  // made items, when their ingredients arrive + a day to make).
+  const eta = useEta(item.id, ships ? 0 : rest, store)
+  const ready = ships ? tomorrow : nextOpenDay(eta.data && eta.data.date > tomorrow ? eta.data.date : tomorrow)
   async function orderRest() {
     setBusy(true)
     try {
@@ -332,7 +334,7 @@ function ShortOptions({ item, want, here, store, locations, at, customerId, cust
         </Option>
         <Option n={2} title={here ? `Buy ${fmtQty(here)} here, get the other ${fmtQty(rest)} here ${ships ? 'tomorrow' : 'later'}` : `Pickup order for all ${fmtQty(rest)} here ${ships ? 'tomorrow' : 'later'}`}>
           {ships ? <>The warehouse has {fmtQty(fromWarehouse)}; it ships tonight and is ready here {day(tomorrow)}.</>
-            : <>The warehouse has only {fmtQty(fromWarehouse)}; {here ? 'the rest' : 'they'} should be here by {day(ready)}.</>}
+            : <>The warehouse has only {fmtQty(fromWarehouse)}; {here ? 'the rest' : 'they'} should be here by {eta.data ? day(ready) : '…'}.{eta.data && <span className="block text-zinc-600">Because: {eta.data.why}</span>}</>}
           {!here && <> Nothing is charged now; they pay at pickup.</>}
           {!customerId && (
             <div className="mt-1.5 grid grid-cols-[1fr_7.5rem] gap-1.5">
@@ -340,7 +342,7 @@ function ShortOptions({ item, want, here, store, locations, at, customerId, cust
               <input value={phone} onChange={(e) => setPhone(e.target.value)} placeholder="Phone (optional)" aria-label="Customer phone" className={input} />
             </div>
           )}
-          <Button size="sm" className="mt-1.5 w-full justify-center" disabled={!customerId && !name.trim()} busy={busy} onClick={orderRest}>
+          <Button size="sm" className="mt-1.5 w-full justify-center" disabled={(!customerId && !name.trim()) || (!ships && !eta.data)} busy={busy} onClick={orderRest}>
             <ClipboardList className="size-3.5" />{here ? `Sell ${fmtQty(here)} now + order ${fmtQty(rest)} for ${day(ready)}` : `Order ${fmtQty(rest)} for pickup ${day(ready)}`}
           </Button>
         </Option>

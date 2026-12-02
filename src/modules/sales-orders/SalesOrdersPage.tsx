@@ -1,8 +1,9 @@
 import { useState } from 'react'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
-import { ArrowRightLeft, Check, Plus, Receipt, X } from 'lucide-react'
+import { ArrowRightLeft, Check, Factory, Plus, Receipt, X } from 'lucide-react'
 import { must, rpc, supabase } from '../../lib/supabase'
-import { useAvailability, useCustomers, useItems, useLocations, useSettings } from '../../lib/queries'
+import { useAvailability, useCustomers, useEta, useItems, useLocations, useSettings } from '../../lib/queries'
+import { useAuth } from '../../lib/auth'
 import { addDays, date, dateTime, docNo, isSunday, money, nextOpenDay, qty, today } from '../../lib/format'
 import { useToast } from '../../lib/toast'
 import type { SalesOrderLineRow, SalesOrderRow } from '../../lib/types'
@@ -82,6 +83,14 @@ function OrderDrawer({ order, onClose }: { order: SalesOrderRow | undefined; onC
     queryKey: ['sales_orders', 'lines', order?.id],
     queryFn: () => must(supabase.from('v_sales_order_lines').select('*').eq('sales_order_id', order!.id).order('id')) as Promise<SalesOrderLineRow[]>,
   })
+  // Open work orders for the items on this order, so a line says "Being made" instead of offering another one.
+  const making = useQuery({
+    enabled: !!order,
+    queryKey: ['production_orders', 'for-order', order?.id],
+    queryFn: () => must(supabase.from('production_orders').select('id, item_id, qty_planned, qty_started, due_date').in('status', ['planned', 'in_progress']).order('due_date')) as Promise<{ id: number; item_id: number; qty_planned: number; qty_started: number | null; due_date: string | null }[]>,
+  })
+  const { profile } = useAuth()
+  const canMake = profile?.role === 'manager' || profile?.role === 'warehouse'
   if (!order) return null
 
   async function act(label: string, fn: string, args: Record<string, unknown>, done: string) {
@@ -133,6 +142,7 @@ function OrderDrawer({ order, onClose }: { order: SalesOrderRow | undefined; onC
                       <div className="space-y-1">
                         <Badge tone="red">{qty(l.backordered)} backordered</Badge>
                         <p className="text-xs text-zinc-700">Est. available {date(l.est_available_date)}</p>
+                        {l.eta_why && <p className="max-w-64 text-xs text-zinc-600">Because: {l.eta_why}</p>}
                         {/* Moves enough for this line and any earlier orders here that claim the stock first. */}
                         {order.location_id !== 3 && canMove(l.item_id, l.kind) > 0 && (() => {
                           const n = Math.min(Number(l.short) || l.backordered, canMove(l.item_id, l.kind))
@@ -145,6 +155,22 @@ function OrderDrawer({ order, onClose }: { order: SalesOrderRow | undefined; onC
                             </Button>
                             {n > l.backordered && <p className="text-xs text-zinc-600">{qty(n - l.backordered)} of it covers earlier orders here first</p>}
                             {pack > 0 && <p className="text-xs text-zinc-600">Packs {qty(pack)} at the warehouse first, from components</p>}
+                          </>
+                        })()}
+                        {/* Made items and boxes: work orders at the warehouse for what the warehouse can't send, ingredients first. */}
+                        {(l.kind === 'kit' || l.kind === 'made') && (() => {
+                          const open = (making.data ?? []).filter((w) => w.item_id === l.item_id)
+                          const inWork = open.reduce((t, w) => t + Number(w.qty_started ?? w.qty_planned), 0)
+                          const fromWh = order.location_id === 3 ? 0 : canMove(l.item_id, l.kind)
+                          const n = Math.ceil(Math.max(0, Number(l.short) - fromWh - inWork))
+                          return <>
+                            {open.map((w) => <a key={w.id} href={`#/production?open=${w.id}`} className="block text-xs font-medium text-gold-800 hover:underline">Being made: {docNo('production', w.id)} · {qty(Number(w.qty_started ?? w.qty_planned))}{w.due_date ? ` due ${date(w.due_date)}` : ''}</a>)}
+                            {n > 0 && canMake && (
+                              <Button size="sm" busy={busy === `make${l.id}`}
+                                onClick={() => act(`make${l.id}`, 'make_work_orders', { p_item_id: l.item_id, p_qty: n, p_sales_order_id: order.id }, `Work orders created for ${qty(n)} ${l.item_name} (ingredients first)`)}>
+                                <Factory className="size-3.5" />Make {qty(n)} (work order)
+                              </Button>
+                            )}
                           </>
                         })()}
                       </div>
@@ -259,7 +285,7 @@ export function NewOrderModal({ open, onClose, onCreated }: { open: boolean; onC
                 <td className="py-1"><Input type="number" min="1" value={l.qty} onChange={(e) => set(i, 'qty', e.target.value)} /></td>
                 <td className="num py-1 text-right">{item ? money(item.price * Number(l.qty || 0)) : ''}</td>
                 <td className="py-1 pl-3 text-xs">
-                  {a && (short ? <span className="text-red-700">{qty(a.available)} available · rest backordered, est. {date(a.eta)}</span>
+                  {a && (short ? <span className="text-red-700">{qty(a.available)} available · rest backordered, est. <EtaDate itemId={item!.id} short={Number(l.qty) - Math.max(0, a.available)} locationId={Number(location)} /></span>
                     : <span className="text-green-700">{qty(a.available)} available</span>)}
                 </td>
                 <td className="py-1 pl-2">{lines.length > 1 && <button onClick={() => setLines((ls) => ls.filter((_, j) => j !== i))} className="text-zinc-500 hover:text-red-600" aria-label="Remove line"><X className="size-4" /></button>}</td>
@@ -272,4 +298,10 @@ export function NewOrderModal({ open, onClose, onCreated }: { open: boolean; onC
       <div className="mt-3"><ErrorNote error={error} /></div>
     </Modal>
   )
+}
+
+// The estimated date for the units a location is short (from materials, not just lead time), with its reason on hover.
+function EtaDate({ itemId, short, locationId }: { itemId: number; short: number; locationId: number }) {
+  const eta = useEta(itemId, short, locationId)
+  return eta.data ? <span title={`Because: ${eta.data.why}`}>{date(eta.data.date)}</span> : <span className="text-zinc-500">…</span>
 }

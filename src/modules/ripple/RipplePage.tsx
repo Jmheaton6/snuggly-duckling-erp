@@ -471,8 +471,8 @@ function useDocument(a: Activity) {
           }
         }
         case 'sales_order': {
-          const lines = await one<{ item_id: number; item_name: string; qty: number; backordered: number; est_available_date: string | null; requested_date: string; status: string }[]>(
-            supabase.from('v_sales_order_lines').select('item_id, item_name, qty, backordered, est_available_date, requested_date, status').eq('sales_order_id', a.ref_id))
+          const lines = await one<{ item_id: number; item_name: string; qty: number; backordered: number; est_available_date: string | null; eta_why: string | null; requested_date: string; status: string }[]>(
+            supabase.from('v_sales_order_lines').select('item_id, item_name, qty, backordered, est_available_date, eta_why, requested_date, status').eq('sales_order_id', a.ref_id))
           const o = await one<{ requested_date: string; status: string; source: string; rest_of_sale_id: number | null; customers: { name: string }; locations: { name: string } }>(
             supabase.from('sales_orders').select('requested_date, status, source, rest_of_sale_id, customers(name), locations(name)').eq('id', a.ref_id).single())
           const wk = mrpWeek(o.requested_date)
@@ -482,7 +482,7 @@ function useDocument(a: Activity) {
             open: ['Sales Orders', `/sales-orders?open=${a.ref_id}`],
             itemIds: [],
             effects: o.status === 'placed' ? lines.map((l) => ({
-              text: <>{Number(l.backordered) > 0 ? <Badge tone="yellow">{qty(Number(l.backordered))} backordered</Badge> : <Badge tone="green">Stock reserved</Badge>}<span className="ml-2"><b>{qty(Number(l.qty))} {l.item_name}</b> added to MRP gross requirements, week {wk}{wk === 1 && o.requested_date < addDays(today(), 0) ? ' (overdue)' : ''}{Number(l.backordered) > 0 ? `; est. available ${date(l.est_available_date)}` : ''}.</span></>,
+              text: <>{Number(l.backordered) > 0 ? <Badge tone="yellow">{qty(Number(l.backordered))} backordered</Badge> : <Badge tone="green">Stock reserved</Badge>}<span className="ml-2"><b>{qty(Number(l.qty))} {l.item_name}</b> added to MRP gross requirements, week {wk}{wk === 1 && o.requested_date < addDays(today(), 0) ? ' (overdue)' : ''}{Number(l.backordered) > 0 ? `; est. available ${date(l.est_available_date)}${l.eta_why ? ` (${l.eta_why})` : ''}` : ''}.</span></>,
               see: ['MRP', `/mrp?open=${l.item_id}`] as [string, string],
             })) : [{ text: <>This order is now {o.status}, so it no longer counts as demand.</> }],
             noStock: 'No stock moved: a placed order is demand. It claims stock in pickup-date order and shows up in MRP.',
