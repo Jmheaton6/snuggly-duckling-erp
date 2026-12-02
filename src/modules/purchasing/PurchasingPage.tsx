@@ -204,7 +204,7 @@ function OutOfStockCard({ items, pos, suggestions, onCreatePo, onOpenPo }: { ite
                   <span className="font-medium">{i.name}</span> <span className="text-zinc-600">· 0 {i.uom === 'lb' ? 'lb ' : ''}{where} · {i.supplier_name ?? 'no supplier'}</span>
                   <span className={cx('block text-xs', i.state === 'on_order' ? 'text-gold-800' : 'text-red-700')}>
                     Out of stock · {i.state === 'none' ? 'nothing on order'
-                      : i.state === 'on_order' ? i.open.filter((o) => !o.late).map((o) => `on order: ${qty(o.left, i.uom)} on ${docNo('purchase_order', o.po_id)}, due ${date(o.expected_date!)}`).join(' · ') + '. Nothing to do but wait.'
+                      : i.state === 'on_order' ? i.open.filter((o) => !o.late).map((o) => `on order: ${qty(o.left, i.uom)} on ${docNo('purchase_order', o.po_id)}, due ${date(o.expected_date!).replace(/, \d{4}$/, '')}`).join(' · ') + '. Nothing to do but wait.'
                       : i.open.map((o) => `${docNo('purchase_order', o.po_id)} is ${o.late} days late (${qty(o.left, i.uom)} still open)`).join(' · ') + '. Chase it, or close it short and reorder.'}
                   </span>
                   {confirming === i.item_id && (
