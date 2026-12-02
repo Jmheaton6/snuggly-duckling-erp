@@ -386,12 +386,15 @@ function useDocument(a: Activity) {
           }
         }
         case 'return': {
-          const x = await one<{ kind: string; sale_id: number; refund_total: number; cogs_reversed: number; exchange_sale_id: number | null; locations: { name: string } }>(
-            supabase.from('returns').select('kind, sale_id, refund_total, cogs_reversed, exchange_sale_id, locations(name)').eq('id', a.ref_id).single())
+          const x = await one<{ kind: string; sale_id: number; refund_total: number; cogs_reversed: number; exchange_sale_id: number | null; locations: { name: string }; return_lines: { qty: number; items: { name: string }; locations: { kind: string } }[] }>(
+            supabase.from('returns').select('kind, sale_id, refund_total, cogs_reversed, exchange_sale_id, locations(name), return_lines(qty, items(name), locations!return_lines_to_location_id_fkey(kind))').eq('id', a.ref_id).single())
+          const held = x.return_lines.filter((l) => l.locations?.kind === 'hold')
           return {
             facts: [['Original receipt', docNo('sale', x.sale_id)], ['Store', x.locations.name], ['Refund', money(x.refund_total)], ['Cost put back', money(x.cogs_reversed)], ...(x.exchange_sale_id ? [['Exchanged for', docNo('sale', x.exchange_sale_id)] as [string, ReactNode]] : [])],
             summary: (m) => <>{x.locations.name} took back {m} from receipt {docNo('sale', x.sale_id)}{x.exchange_sale_id ? <> as an exchange ({docNo('sale', x.exchange_sale_id)})</> : <> and refunded <b>{money(x.refund_total)}</b></>}.</>,
             open: ['Returns', '/returns'],
+            // Quality returns wait in Returns Hold until someone inspects them: scrap (write-off) or back to the shelf.
+            effects: held.length ? [{ text: <><Badge tone="red">Returns Hold</Badge><span className="ml-2">{held.map((l) => `${qty(Number(l.qty))} × ${l.items.name}`).join(', ')} waiting for inspection: scrap it (written off to Inventory Shrink) or put it back on a shelf.</span></>, see: ['Returns', '/returns'] as [string, string] }] : [],
           }
         }
         case 'transfer': {
